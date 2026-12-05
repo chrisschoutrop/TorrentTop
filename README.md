@@ -25,7 +25,7 @@ Ideas:
 
 ## Intermezzo
 - ✅ Check for security problems
-- Move tests to Boost test
+- ✅ Move tests to Boost test
 - ✅ Move from .sh files to CMake
 
 ## Phase 3 (Networking 2)
@@ -45,7 +45,7 @@ Ideas:
 - Render loop
 
 # 🔨 Build 🔨
-Requires GCC or Clang, CMake ≥ 3.28 and Boost headers (header-only usage).
+Requires GCC or Clang, CMake ≥ 3.28 and Boost (the unit tests use [Boost.Test](https://www.boost.org/doc/libs/release/libs/test/), linked; requires `libboost_unit_test_framework`, e.g. package `libboost-test-dev`).
 
 ```sh
 cmake -S . -B build

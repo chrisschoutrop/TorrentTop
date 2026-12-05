@@ -4,7 +4,7 @@ set -euo pipefail
 # CONSTANTS
 ASTYLE_SETTINGS="--style=allman --pad-oper --suffix=none --indent=tab --indent-classes --lineend=linux --mode=c --convert-tabs --break-blocks"
 # Directories to ignore
-PRUNE_DIRS=( -name ".git" -o -name "build" -o -name "cmake-build-*" -o -name "third_party" -o -name "external" )
+PRUNE_DIRS=( -name ".git" -o -name "build" -o -name "build-fuzz" -o -name "cmake-build-*" -o -name "third_party" -o -name "external" )
 
 # Helper function to find source files while skipping pruned directories
 find_files() {

@@ -1,24 +1,14 @@
 #include "BencodeParser.hpp"
 
-#include <cassert>
 #include <algorithm>
+
+#ifndef FUZZER
+#define BOOST_TEST_MODULE test_BencodeParser
+#include <boost/test/unit_test.hpp>
 
 class test_Parser
 {
 	public:
-		test_Parser()
-		{
-			test_integers();
-			test_bytes();
-			test_list();
-			test_dict();
-			test_parse();
-			test_integer_invalid();
-			test_bytes_invalid();
-			test_parse_invalid();
-			test_element_limit();
-			test_random_inputs();
-		}
 		static std::vector<std::byte> convert_string_to_bytes(const std::string& inputs_string)
 		{
 			std::vector<std::byte> bytes;
@@ -71,10 +61,10 @@ class test_Parser
 			{
 				Parser P(inputs[i]);
 				BencodeValue result = P.parse_integer();
-				assert(result.get_int() == expected[i]);
+				BOOST_REQUIRE(result.get_int() == expected[i]);
 
 				int64_t expected_pos = inputs_strings[i].size();
-				assert(P.m_pos == expected_pos);
+				BOOST_REQUIRE(P.m_pos == expected_pos);
 			}
 		}
 		static void test_bytes()
@@ -102,11 +92,11 @@ class test_Parser
 			{
 				Parser P(inputs[i]);
 				BencodeValue result = P.parse_bytes();
-				assert(result.get_bytes().size() == expected[i].size());
-				assert(result.get_bytes() == expected[i]);
+				BOOST_REQUIRE(result.get_bytes().size() == expected[i].size());
+				BOOST_REQUIRE(result.get_bytes() == expected[i]);
 
 				int64_t expected_pos = inputs_strings[i].size();
-				assert(P.m_pos == expected_pos);
+				BOOST_REQUIRE(P.m_pos == expected_pos);
 			}
 		}
 
@@ -126,10 +116,10 @@ class test_Parser
 				Parser P(input);
 				BencodeValue result = P.parse_list();
 
-				assert(result.get_list().size() == 2);
+				BOOST_REQUIRE(result.get_list().size() == 2);
 
-				assert(result.get_list()[0].get_bytes() == convert_string_to_bytes("bencode"));
-				assert(result.get_list()[1].get_int() == -20);
+				BOOST_REQUIRE(result.get_list()[0].get_bytes() == convert_string_to_bytes("bencode"));
+				BOOST_REQUIRE(result.get_list()[1].get_int() == -20);
 			}
 			{
 				std::string input_string = "le";
@@ -138,7 +128,7 @@ class test_Parser
 				Parser P(input);
 				BencodeValue result = P.parse_list();
 
-				assert(result.get_list().size() == 0);
+				BOOST_REQUIRE(result.get_list().size() == 0);
 			}
 			{
 				std::string input_string = "li1ei2ee";
@@ -147,10 +137,10 @@ class test_Parser
 				Parser P(input);
 				BencodeValue result = P.parse_list();
 
-				assert(result.get_list().size() == 2);
+				BOOST_REQUIRE(result.get_list().size() == 2);
 
-				assert(*result.get_list()[0].as_int() == 1);
-				assert(*result.get_list()[1].as_int() == 2);
+				BOOST_REQUIRE(*result.get_list()[0].as_int() == 1);
+				BOOST_REQUIRE(*result.get_list()[1].as_int() == 2);
 			}
 			{
 				std::string input_string = "lli1ei2eei3ee";
@@ -159,12 +149,12 @@ class test_Parser
 				Parser P(input);
 				BencodeValue result = P.parse_list();
 
-				assert(result.get_list().size() == 2);
+				BOOST_REQUIRE(result.get_list().size() == 2);
 				const List sublist = result.get_list()[0].get_list();
-				assert(sublist.size() == 2);
-				assert(sublist[0].get_int() == 1);
-				assert(sublist[1].get_int() == 2);
-				assert(result.get_list()[1].get_int() == 3);
+				BOOST_REQUIRE(sublist.size() == 2);
+				BOOST_REQUIRE(sublist[0].get_int() == 1);
+				BOOST_REQUIRE(sublist[1].get_int() == 2);
+				BOOST_REQUIRE(result.get_list()[1].get_int() == 3);
 			}
 		}
 
@@ -182,7 +172,7 @@ class test_Parser
 
 				Parser P(input);
 				BencodeValue result = P.parse_dict();
-				assert(result.get_dict().size() == 0);
+				BOOST_REQUIRE(result.get_dict().size() == 0);
 			}
 			{
 				std::string input_string = "d3:bar4:spam4:lang2:ene";
@@ -191,17 +181,17 @@ class test_Parser
 				Parser P(input);
 				BencodeValue result = P.parse_dict();
 
-				assert(result.get_dict().size() == 2);
+				BOOST_REQUIRE(result.get_dict().size() == 2);
 				Bytes expected_key;
 				Bytes expected_val;
 				expected_key = convert_string_to_bytes("bar");
 				expected_val = convert_string_to_bytes("spam");
-				assert(result.get_dict().contains(expected_key));
-				assert(result.get_dict().at(expected_key).get_bytes() == expected_val);
+				BOOST_REQUIRE(result.get_dict().contains(expected_key));
+				BOOST_REQUIRE(result.get_dict().at(expected_key).get_bytes() == expected_val);
 				expected_key = convert_string_to_bytes("lang");
 				expected_val = convert_string_to_bytes("en");
-				assert(result.get_dict().contains(expected_key));
-				assert(result.get_dict().at(expected_key).get_bytes() == expected_val);
+				BOOST_REQUIRE(result.get_dict().contains(expected_key));
+				BOOST_REQUIRE(result.get_dict().at(expected_key).get_bytes() == expected_val);
 			}
 			{
 				std::string input_string = "d3:fooi-1e4:spamli1ei2eee";
@@ -209,16 +199,16 @@ class test_Parser
 
 				Parser P(input);
 				BencodeValue result = P.parse_dict();
-				assert(result.get_dict().size() == 2);
+				BOOST_REQUIRE(result.get_dict().size() == 2);
 				Bytes expected_key1, expected_key2;
 				expected_key1 = convert_string_to_bytes("foo");
 				expected_key2 = convert_string_to_bytes("spam");
-				assert(result.get_dict().contains(expected_key1));
-				assert(result.get_dict().contains(expected_key2));
-				assert(result.get_dict().at(expected_key1).get_int() == -1);
-				assert(result.get_dict().at(expected_key2).as_list() != nullptr);
-				assert(result.get_dict().at(expected_key2).get_list()[0].get_int() == 1);
-				assert(result.get_dict().at(expected_key2).get_list()[1].get_int() == 2);
+				BOOST_REQUIRE(result.get_dict().contains(expected_key1));
+				BOOST_REQUIRE(result.get_dict().contains(expected_key2));
+				BOOST_REQUIRE(result.get_dict().at(expected_key1).get_int() == -1);
+				BOOST_REQUIRE(result.get_dict().at(expected_key2).as_list() != nullptr);
+				BOOST_REQUIRE(result.get_dict().at(expected_key2).get_list()[0].get_int() == 1);
+				BOOST_REQUIRE(result.get_dict().at(expected_key2).get_list()[1].get_int() == 2);
 			}
 		}
 
@@ -234,38 +224,38 @@ class test_Parser
 
 				Parser P(input);
 				BencodeValue result = P.parse();
-				assert(result.get_dict().size() == 1);
-				assert(result.get_dict().contains(convert_string_to_bytes("a")));
-				assert(result.get_dict().at(convert_string_to_bytes("a")).get_dict().contains(convert_string_to_bytes("bar")));
-				assert(result.get_dict().at(convert_string_to_bytes("a")).get_dict().contains(convert_string_to_bytes("baz")));
-				assert(result.get_dict().at(convert_string_to_bytes("a")).get_dict().at(convert_string_to_bytes("bar")).as_list() != nullptr);
-				assert(result.get_dict().at(convert_string_to_bytes("a")).get_dict().at(convert_string_to_bytes("bar")).get_list()[0].get_int() == 1);
-				assert(result.get_dict().at(convert_string_to_bytes("a")).get_dict().at(convert_string_to_bytes("bar")).get_list()[1].get_int() == 2);
-				assert(result.get_dict().at(convert_string_to_bytes("a")).get_dict().at(convert_string_to_bytes("baz")).as_dict() != nullptr);
-				assert(result.get_dict().at(convert_string_to_bytes("a")).get_dict().at(convert_string_to_bytes("baz")).get_dict().contains(convert_string_to_bytes("xx")));
-				assert(result.get_dict().at(convert_string_to_bytes("a")).get_dict().at(convert_string_to_bytes("baz")).get_dict().at(convert_string_to_bytes("xx")).get_int() == 277);
+				BOOST_REQUIRE(result.get_dict().size() == 1);
+				BOOST_REQUIRE(result.get_dict().contains(convert_string_to_bytes("a")));
+				BOOST_REQUIRE(result.get_dict().at(convert_string_to_bytes("a")).get_dict().contains(convert_string_to_bytes("bar")));
+				BOOST_REQUIRE(result.get_dict().at(convert_string_to_bytes("a")).get_dict().contains(convert_string_to_bytes("baz")));
+				BOOST_REQUIRE(result.get_dict().at(convert_string_to_bytes("a")).get_dict().at(convert_string_to_bytes("bar")).as_list() != nullptr);
+				BOOST_REQUIRE(result.get_dict().at(convert_string_to_bytes("a")).get_dict().at(convert_string_to_bytes("bar")).get_list()[0].get_int() == 1);
+				BOOST_REQUIRE(result.get_dict().at(convert_string_to_bytes("a")).get_dict().at(convert_string_to_bytes("bar")).get_list()[1].get_int() == 2);
+				BOOST_REQUIRE(result.get_dict().at(convert_string_to_bytes("a")).get_dict().at(convert_string_to_bytes("baz")).as_dict() != nullptr);
+				BOOST_REQUIRE(result.get_dict().at(convert_string_to_bytes("a")).get_dict().at(convert_string_to_bytes("baz")).get_dict().contains(convert_string_to_bytes("xx")));
+				BOOST_REQUIRE(result.get_dict().at(convert_string_to_bytes("a")).get_dict().at(convert_string_to_bytes("baz")).get_dict().at(convert_string_to_bytes("xx")).get_int() == 277);
 
-				assert(span_equals_string(result.raw, input_string));
+				BOOST_REQUIRE(span_equals_string(result.raw, input_string));
 
 				// Value of key "a" -> inner dict
 				const BencodeValue& val_a = result.get_dict().at(convert_string_to_bytes("a"));
-				assert(span_equals_string(val_a.raw, "d3:barli1ei2ee3:bazd2:xxi277eee"));
+				BOOST_REQUIRE(span_equals_string(val_a.raw, "d3:barli1ei2ee3:bazd2:xxi277eee"));
 
 				// Value of key "bar" -> list [1, 2]
 				const BencodeValue& val_bar = val_a.get_dict().at(convert_string_to_bytes("bar"));
-				assert(span_equals_string(val_bar.raw, "li1ei2ee"));
+				BOOST_REQUIRE(span_equals_string(val_bar.raw, "li1ei2ee"));
 
 				// Elements of the list
-				assert(span_equals_string(val_bar.get_list()[0].raw, "i1e"));
-				assert(span_equals_string(val_bar.get_list()[1].raw, "i2e"));
+				BOOST_REQUIRE(span_equals_string(val_bar.get_list()[0].raw, "i1e"));
+				BOOST_REQUIRE(span_equals_string(val_bar.get_list()[1].raw, "i2e"));
 
 				// Value of key "baz" -> nested dict {"xx": 277}
 				const BencodeValue& val_baz = val_a.get_dict().at(convert_string_to_bytes("baz"));
-				assert(span_equals_string(val_baz.raw, "d2:xxi277ee"));
+				BOOST_REQUIRE(span_equals_string(val_baz.raw, "d2:xxi277ee"));
 
 				// Value of key "xx" -> integer 277
 				const BencodeValue& val_xx = val_baz.get_dict().at(convert_string_to_bytes("xx"));
-				assert(span_equals_string(val_xx.raw, "i277e"));
+				BOOST_REQUIRE(span_equals_string(val_xx.raw, "i277e"));
 			}
 		}
 
@@ -316,17 +306,19 @@ class test_Parser
 			for(uint64_t i = 0; i < inputs.size(); ++i)
 			{
 				bool exceptionThrown = false;
+				bool unexpectedSuccess = false;
 				try
 				{
 					//https://stackoverflow.com/questions/15668309/c-assertion-function-to-check-that-exception-is-thrown
 					Parser P(inputs[i]);
 					BencodeValue result = P.parse_integer();
-					std::cout << "#e29e5d: " << inputs_strings[i] << std::endl;
+					unexpectedSuccess = true;
 				} catch(...)
 				{
 					exceptionThrown = true;
 				}
-				assert(exceptionThrown);
+				if (unexpectedSuccess) BOOST_FAIL(std::string("#e29e5d: ") + inputs_strings[i]);
+				BOOST_REQUIRE(exceptionThrown);
 			}
 		}
 		static void test_bytes_invalid()
@@ -355,17 +347,19 @@ class test_Parser
 			for(uint64_t i = 0; i < inputs.size(); ++i)
 			{
 				bool exceptionThrown = false;
+				bool unexpectedSuccess = false;
 				try
 				{
 					//https://stackoverflow.com/questions/15668309/c-assertion-function-to-check-that-exception-is-thrown
 					Parser P(inputs[i]);
 					BencodeValue result = P.parse_bytes();
-					std::cout << "#46188c: " << inputs_strings[i] << std::endl;
+					unexpectedSuccess = true;
 				} catch(...)
 				{
 					exceptionThrown = true;
 				}
-				assert(exceptionThrown);
+				if (unexpectedSuccess) BOOST_FAIL(std::string("#46188c: ") + inputs_strings[i]);
+				BOOST_REQUIRE(exceptionThrown);
 			}
 		}
 		static void test_parse_invalid()
@@ -430,17 +424,19 @@ class test_Parser
 			for(uint64_t i = 0; i < inputs.size(); ++i)
 			{
 				bool exceptionThrown = false;
+				bool unexpectedSuccess = false;
 				try
 				{
 					//https://stackoverflow.com/questions/15668309/c-assertion-function-to-check-that-exception-is-thrown
 					Parser P(inputs[i]);
 					BencodeValue result = P.parse();
-					std::cout << "#0a9e8b: " << inputs_strings[i] << std::endl;
+					unexpectedSuccess = true;
 				} catch(...)
 				{
 					exceptionThrown = true;
 				}
-				assert(exceptionThrown);
+				if (unexpectedSuccess) BOOST_FAIL(std::string("#0a9e8b: ") + inputs_strings[i]);
+				BOOST_REQUIRE(exceptionThrown);
 			}
 		}
 
@@ -458,6 +454,7 @@ class test_Parser
 
 			// 1) At the cap boundary (max elements as children): must throw (std::runtime_error from parse_value()).
 			bool exceptionThrown = false;
+			bool unexpectedSuccess = false;
 
 			try
 			{
@@ -474,14 +471,15 @@ class test_Parser
 				std::vector<std::byte> bytes = convert_string_to_bytes(input);
 				Parser P(bytes);
 				BencodeValue result = P.parse();
-				std::cout << "#5d8f2a: list above the element limit was not rejected" << std::endl;
+				unexpectedSuccess = true;
 			}
 			catch (const std::exception& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			if (unexpectedSuccess) BOOST_FAIL("#5d8f2a: list above the element limit was not rejected");
+			BOOST_REQUIRE(exceptionThrown);
 
 			// 2) One below the cap boundary (max-1 children, total count exactly max): must still parse.
 			std::string input_ok = "l";
@@ -497,8 +495,8 @@ class test_Parser
 			std::vector<std::byte> bytes_ok = convert_string_to_bytes(input_ok);
 			Parser P_ok(bytes_ok);
 			BencodeValue result_ok = P_ok.parse();
-			assert(result_ok.is_list());
-			assert(result_ok.get_list().size() == static_cast<size_t>(max_elements - 1));
+			BOOST_REQUIRE(result_ok.is_list());
+			BOOST_REQUIRE(result_ok.get_list().size() == static_cast<size_t>(max_elements - 1));
 		}
 
 		static void test_random_inputs()
@@ -541,15 +539,58 @@ class test_Parser
 
 };
 
-
-
-#ifndef FUZZER
-int main()
+BOOST_AUTO_TEST_CASE(test_integers)
 {
-	test_Parser test;
-	return 0;
+	test_Parser::test_integers();
 }
-#else
+
+BOOST_AUTO_TEST_CASE(test_bytes)
+{
+	test_Parser::test_bytes();
+}
+
+BOOST_AUTO_TEST_CASE(test_list)
+{
+	test_Parser::test_list();
+}
+
+BOOST_AUTO_TEST_CASE(test_dict)
+{
+	test_Parser::test_dict();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse)
+{
+	test_Parser::test_parse();
+}
+
+BOOST_AUTO_TEST_CASE(test_integer_invalid)
+{
+	test_Parser::test_integer_invalid();
+}
+
+BOOST_AUTO_TEST_CASE(test_bytes_invalid)
+{
+	test_Parser::test_bytes_invalid();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_invalid)
+{
+	test_Parser::test_parse_invalid();
+}
+
+BOOST_AUTO_TEST_CASE(test_element_limit)
+{
+	test_Parser::test_element_limit();
+}
+
+BOOST_AUTO_TEST_CASE(test_random_inputs)
+{
+	test_Parser::test_random_inputs();
+}
+#endif  // !FUZZER
+
+#ifdef FUZZER
 // fuzz_target.cc
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size)
 {

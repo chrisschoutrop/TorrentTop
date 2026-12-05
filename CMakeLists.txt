@@ -22,7 +22,7 @@ option(TORRENTTOP_BUILD_FUZZERS "Build fuzz_bencode_parser (requires Clang; sepa
 if(POLICY CMP0167)
     cmake_policy(SET CMP0167 NEW)
 endif()
-find_package(Boost REQUIRED)
+find_package(Boost REQUIRED COMPONENTS unit_test_framework)
 
 # Fallback for CMake versions whose find module lacks the Boost::headers target:
 # expose the system include dir instead (cmake_transition.md, decision 3).
@@ -82,6 +82,12 @@ foreach(t IN LISTS TORRENTTOP_TARGETS)
     endif()
     target_link_libraries(${t} PRIVATE ${TORRENTTOP_BOOST_TARGET})
 endforeach()
+
+# Boost.Test (linked framework) for the 3 unit-test executables only. The fuzzer
+# target must NOT link it: its build is guarded by -DFUZZER=1 and provides no main().
+target_link_libraries(test_BencodeParser PRIVATE Boost::unit_test_framework)
+target_link_libraries(test_HttpTransport PRIVATE Boost::unit_test_framework)
+target_link_libraries(test_TrackerClient PRIVATE Boost::unit_test_framework)
 
 # ctest: only the 3 test_* executables. exp_announce hits live network and stays out.
 enable_testing()

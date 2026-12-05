@@ -1,10 +1,8 @@
 #include "HttpTransport.hpp"
 
-#include <cassert>
 #include <chrono>
 #include <cstdint>
 #include <exception>
-#include <iostream>
 #include <random>
 #include <string>
 #include <system_error>
@@ -14,38 +12,13 @@
 // Minimal single-shot local HTTP server so the end-to-end tests need no external network (shared with test_TrackerClient).
 #include "local_test_server.hpp"
 
+#ifndef FUZZER
+#define BOOST_TEST_MODULE test_HttpTransport
+#include <boost/test/unit_test.hpp>
+
 class test_HttpTransport
 {
 	public:
-		test_HttpTransport()
-		{
-			test_parse_http_response();
-			test_parse_http_response_invalid();
-			test_content_length_of_head();
-			test_header_lookup();
-			test_url_scheme_validation();
-			test_request_component_validation();
-			test_port_range_validation();
-			test_get_local_server();
-			test_get_no_content_length_split_writes();
-			test_url_ipv6_and_port();
-			test_get_connection_refused();
-			test_unresponsive_endpoint_is_bounded();
-			test_max_response_size();
-			test_content_length_overflow_rejected();
-			test_async_content_length_overflow_rejected();
-			test_async_get_local_server();
-			test_async_get_timeout();
-			test_slow_drip_sync_aborted();
-			test_slow_drip_async_aborted();
-			test_async_get_errors();
-			test_async_throwing_callback_does_not_terminate();
-			test_large_head_response_is_bounded();
-			test_default_max_response_size_bounds_tracker_traffic();
-			test_trailing_bytes_after_content_length_discarded();
-			test_parse_random_inputs();
-		}
-
 		static void test_parse_http_response()
 		{
 			/*
@@ -66,10 +39,10 @@ class test_HttpTransport
 
 				HttpResponse resp = parse_http_response(response);
 
-				assert(resp.status_code == 200);
-				assert(resp.reason_phrase == "OK");
-				assert(resp.body == "hello");
-				assert(resp.headers.size() == 3);
+				BOOST_REQUIRE(resp.status_code == 200);
+				BOOST_REQUIRE(resp.reason_phrase == "OK");
+				BOOST_REQUIRE(resp.body == "hello");
+				BOOST_REQUIRE(resp.headers.size() == 3);
 			}
 			{
 				std::string response = "HTTP/1.1 200 OK\r\n"
@@ -79,9 +52,9 @@ class test_HttpTransport
 
 				HttpResponse resp = parse_http_response(response);
 
-				assert(resp.status_code == 200);
-				assert(resp.body.size() == 5);
-				assert(resp.body == "hello");
+				BOOST_REQUIRE(resp.status_code == 200);
+				BOOST_REQUIRE(resp.body.size() == 5);
+				BOOST_REQUIRE(resp.body == "hello");
 			}
 			{
 				std::string response = "HTTP/1.1 404\r\n"
@@ -90,9 +63,9 @@ class test_HttpTransport
 
 				HttpResponse resp = parse_http_response(response);
 
-				assert(resp.status_code == 404);
-				assert(resp.reason_phrase.empty());
-				assert(resp.body.empty());
+				BOOST_REQUIRE(resp.status_code == 404);
+				BOOST_REQUIRE(resp.reason_phrase.empty());
+				BOOST_REQUIRE(resp.body.empty());
 			}
 			{
 				std::string response = "HTTP/1.1 200 OK\r\n"
@@ -104,9 +77,9 @@ class test_HttpTransport
 
 				HttpResponse resp = parse_http_response(response);
 
-				assert(resp.headers.size() == 2);
-				assert(resp.header("x-dup") != nullptr);
-				assert(*resp.header("X-DUP") == "second");
+				BOOST_REQUIRE(resp.headers.size() == 2);
+				BOOST_REQUIRE(resp.header("x-dup") != nullptr);
+				BOOST_REQUIRE(*resp.header("X-DUP") == "second");
 			}
 			{
 				std::string response = "HTTP/1.1 200 OK\r\n"
@@ -118,10 +91,10 @@ class test_HttpTransport
 
 				HttpResponse resp = parse_http_response(response);
 
-				assert(resp.headers.size() == 2); // good + content-length; the colon-less line was skipped
-				assert(*resp.header("good") == "value");
-				assert(*resp.header("content-length") == "3");
-				assert(resp.body == "abc");
+				BOOST_REQUIRE(resp.headers.size() == 2); // good + content-length; the colon-less line was skipped
+				BOOST_REQUIRE(*resp.header("good") == "value");
+				BOOST_REQUIRE(*resp.header("content-length") == "3");
+				BOOST_REQUIRE(resp.body == "abc");
 			}
 		}
 
@@ -153,19 +126,22 @@ class test_HttpTransport
 			for (uint64_t i = 0; i < inputs_strings.size(); ++i)
 			{
 				bool exceptionThrown = false;
+				bool unexpectedSuccess = false;
 
 				try
 				{
 					//https://stackoverflow.com/questions/15668309/c-assertion-function-to-check-that-exception-is-thrown
 					HttpResponse resp = parse_http_response(inputs_strings[i]);
-					std::cout << "#c644a3: " << inputs_strings[i] << std::endl;
+					unexpectedSuccess = true;
 				}
 				catch(...)
 				{
 					exceptionThrown = true;
 				}
 
-				assert(exceptionThrown);
+				if (unexpectedSuccess) BOOST_FAIL(std::string("#c644a3: ") + inputs_strings[i]);
+
+				BOOST_REQUIRE(exceptionThrown);
 			}
 		}
 
@@ -179,29 +155,29 @@ class test_HttpTransport
 			*/
 			{
 				auto cl = content_length_of_head("Content-Length: 42");
-				assert(cl.has_value());
-				assert(*cl == 42);
+				BOOST_REQUIRE(cl.has_value());
+				BOOST_REQUIRE(*cl == 42);
 			}
 			{
 				auto cl = content_length_of_head("cOnTeNt-lEnGtH:   7 ");
-				assert(cl.has_value());
-				assert(*cl == 7);
+				BOOST_REQUIRE(cl.has_value());
+				BOOST_REQUIRE(*cl == 7);
 			}
 			{
 				auto cl = content_length_of_head("Server: test\r\nX-Y: z");
-				assert(!cl.has_value());
+				BOOST_REQUIRE(!cl.has_value());
 			}
 			{
 				auto cl = content_length_of_head("Content-Length: abc");
-				assert(!cl.has_value());
+				BOOST_REQUIRE(!cl.has_value());
 			}
 			{
 				auto cl = content_length_of_head("X-Content-Length: 10");
-				assert(!cl.has_value()); // must match the header name at line start, not as a substring
+				BOOST_REQUIRE(!cl.has_value()); // must match the header name at line start, not as a substring
 			}
 			{
 				auto cl = content_length_of_head("Content-Length: 42abc");
-				assert(!cl.has_value()); // trailing garbage -> reject
+				BOOST_REQUIRE(!cl.has_value()); // trailing garbage -> reject
 			}
 		}
 
@@ -211,11 +187,11 @@ class test_HttpTransport
 			resp.headers["content-type"] = "text/plain"; // parser stores keys lowercase
 
 			// Case-insensitive lookup against the lowercase key.
-			assert(resp.header("CONTENT-TYPE") != nullptr);
-			assert(*resp.header("content-type") == "text/plain");
+			BOOST_REQUIRE(resp.header("CONTENT-TYPE") != nullptr);
+			BOOST_REQUIRE(*resp.header("content-type") == "text/plain");
 
 			// Absent header -> nullptr.
-			assert(resp.header("X-Missing") == nullptr);
+			BOOST_REQUIRE(resp.header("X-Missing") == nullptr);
 		}
 
 		static void test_url_scheme_validation()
@@ -239,19 +215,22 @@ class test_HttpTransport
 			for (uint64_t i = 0; i < inputs_strings.size(); ++i)
 			{
 				bool exceptionThrown = false;
+				bool unexpectedSuccess = false;
 
 				try
 				{
 					//https://stackoverflow.com/questions/15668309/c-assertion-function-to-check-that-exception-is-thrown
 					HttpResponse resp = http.get(inputs_strings[i]);
-					std::cout << "#cea6a9: " << inputs_strings[i] << std::endl;
+					unexpectedSuccess = true;
 				}
 				catch(...)
 				{
 					exceptionThrown = true;
 				}
 
-				assert(exceptionThrown);
+				if (unexpectedSuccess) BOOST_FAIL(std::string("#cea6a9: ") + inputs_strings[i]);
+
+				BOOST_REQUIRE(exceptionThrown);
 			}
 		}
 
@@ -286,14 +265,14 @@ class test_HttpTransport
 				try
 				{
 					HttpResponse resp = http.get("127.0.0.1", "80", bad_paths[i]);
-					std::cout << "#a3f7c2: path unexpectedly accepted" << std::endl;
+					BOOST_FAIL("#a3f7c2: path unexpectedly accepted");
 				}
 				catch (const std::invalid_argument&)
 				{
 					exceptionThrown = true;
 				}
 
-				assert(exceptionThrown);
+				BOOST_REQUIRE(exceptionThrown);
 			}
 
 			bool exceptionThrown = false;
@@ -301,28 +280,28 @@ class test_HttpTransport
 			try // empty host must be rejected, not silently resolved to localhost
 			{
 				HttpResponse resp = http.get("", "80", "/");
-				std::cout << "#e1b94d: empty host unexpectedly accepted" << std::endl;
+				BOOST_FAIL("#e1b94d: empty host unexpectedly accepted");
 			}
 			catch (const std::invalid_argument&)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			exceptionThrown = false;
 
 			try // control character in the host must be rejected
 			{
 				HttpResponse resp = http.get("bad\thost", "80", "/");
-				std::cout << "#7d2c58: unsafe host unexpectedly accepted" << std::endl;
+				BOOST_FAIL("#7d2c58: unsafe host unexpectedly accepted");
 			}
 			catch (const std::invalid_argument&)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			std::vector<std::string> bad_ports{"sqlservr", "999999", "", "80x"};
 
@@ -333,14 +312,14 @@ class test_HttpTransport
 				try // IANA service names and malformed ports must be rejected before any network I/O
 				{
 					HttpResponse resp = http.get("127.0.0.1", bad_ports[i], "/");
-					std::cout << "#c84e1f: port unexpectedly accepted" << std::endl;
+					BOOST_FAIL("#c84e1f: port unexpectedly accepted");
 				}
 				catch (const std::invalid_argument&)
 				{
 					portRejected = true;
 				}
 
-				assert(portRejected);
+				BOOST_REQUIRE(portRejected);
 			}
 
 			// The URL overload must reject the same inputs (port parsed from the URL).
@@ -357,14 +336,14 @@ class test_HttpTransport
 				try
 				{
 					HttpResponse resp = http.get(bad_urls[i]);
-					std::cout << "#59a3b7: URL unexpectedly accepted" << std::endl;
+					BOOST_FAIL("#59a3b7: URL unexpectedly accepted");
 				}
 				catch (const std::invalid_argument&)
 				{
 					urlRejected = true;
 				}
 
-				assert(urlRejected);
+				BOOST_REQUIRE(urlRejected);
 			}
 		}
 
@@ -386,14 +365,14 @@ class test_HttpTransport
 				try // out-of-range ports must be rejected before any network I/O
 				{
 					HttpResponse resp = http.get("127.0.0.1", bad_ports[i], "/");
-					std::cout << "#a4c9e7: out-of-range port unexpectedly accepted" << std::endl;
+					BOOST_FAIL("#a4c9e7: out-of-range port unexpectedly accepted");
 				}
 				catch (const std::invalid_argument&)
 				{
 					portRejected = true;
 				}
 
-				assert(portRejected);
+				BOOST_REQUIRE(portRejected);
 			}
 
 			std::vector<std::string> bad_urls{"http://127.0.0.1:65536/announce", "http://127.0.0.1:0/announce"};
@@ -405,14 +384,14 @@ class test_HttpTransport
 				try
 				{
 					HttpResponse resp = http.get(bad_urls[i]);
-					std::cout << "#b3d8f1: URL with out-of-range port unexpectedly accepted" << std::endl;
+					BOOST_FAIL("#b3d8f1: URL with out-of-range port unexpectedly accepted");
 				}
 				catch (const std::invalid_argument&)
 				{
 					urlRejected = true;
 				}
 
-				assert(urlRejected);
+				BOOST_REQUIRE(urlRejected);
 			}
 		}
 
@@ -436,13 +415,13 @@ class test_HttpTransport
 				HttpTransport http;
 				HttpResponse resp = http.get("127.0.0.1", server.port(), "/announce?info_hash=abc");
 
-				assert(resp.status_code == 200);
-				assert(resp.reason_phrase == "OK");
-				assert(resp.body == "hello");
-				assert(resp.header("Content-Type") != nullptr);
-				assert(*resp.header("content-type") == "text/plain");
-				assert(resp.header("X-Server") != nullptr);
-				assert(*resp.header("x-server") == "test");
+				BOOST_REQUIRE(resp.status_code == 200);
+				BOOST_REQUIRE(resp.reason_phrase == "OK");
+				BOOST_REQUIRE(resp.body == "hello");
+				BOOST_REQUIRE(resp.header("Content-Type") != nullptr);
+				BOOST_REQUIRE(*resp.header("content-type") == "text/plain");
+				BOOST_REQUIRE(resp.header("X-Server") != nullptr);
+				BOOST_REQUIRE(*resp.header("x-server") == "test");
 			}
 			{
 				local_test_server server("HTTP/1.0 200 OK\r\n"
@@ -453,8 +432,8 @@ class test_HttpTransport
 				HttpTransport http;
 				HttpResponse resp = http.get("127.0.0.1", server.port(), "/");
 
-				assert(resp.status_code == 200);
-				assert(resp.body == "hello world");
+				BOOST_REQUIRE(resp.status_code == 200);
+				BOOST_REQUIRE(resp.body == "hello world");
 			}
 			{
 				local_test_server server("HTTP/1.1 404 Not Found\r\n"
@@ -465,9 +444,9 @@ class test_HttpTransport
 				HttpTransport http;
 				HttpResponse resp = http.get("127.0.0.1", server.port(), "/missing");
 
-				assert(resp.status_code == 404);
-				assert(resp.reason_phrase == "Not Found");
-				assert(resp.body == "not found");
+				BOOST_REQUIRE(resp.status_code == 404);
+				BOOST_REQUIRE(resp.reason_phrase == "Not Found");
+				BOOST_REQUIRE(resp.body == "not found");
 			}
 			{
 				local_test_server server("HTTP/1.1 200 OK\r\n"
@@ -479,8 +458,8 @@ class test_HttpTransport
 				const std::string url = "http://127.0.0.1:" + server.port() + "/path?query=1";
 				HttpResponse resp = http.get(url);
 
-				assert(resp.status_code == 200);
-				assert(resp.body == "ok");
+				BOOST_REQUIRE(resp.status_code == 200);
+				BOOST_REQUIRE(resp.body == "ok");
 			}
 		}
 
@@ -499,8 +478,8 @@ class test_HttpTransport
 			HttpTransport http;
 			HttpResponse resp = http.get("127.0.0.1", server.port(), "/split");
 
-			assert(resp.status_code == 200);
-			assert(resp.body == "hello world");
+			BOOST_REQUIRE(resp.status_code == 200);
+			BOOST_REQUIRE(resp.body == "hello world");
 		}
 
 		static void test_url_ipv6_and_port()
@@ -521,9 +500,9 @@ class test_HttpTransport
 			const std::string url = "http://[::1]:" + server.port() + "/announce";
 			HttpResponse resp = http.get(url);
 
-			assert(resp.status_code == 200);
-			assert(resp.body == "ok");
-			assert(server.last_request().find("Host: [::1]:" + server.port()) != std::string::npos);
+			BOOST_REQUIRE(resp.status_code == 200);
+			BOOST_REQUIRE(resp.body == "ok");
+			BOOST_REQUIRE(server.last_request().find("Host: [::1]:" + server.port()) != std::string::npos);
 		}
 
 		static void test_get_connection_refused()
@@ -541,14 +520,14 @@ class test_HttpTransport
 				boost::asio::ip::tcp::acceptor acceptor(io);
 
 				acceptor.open(boost::asio::ip::tcp::v4(), ec);
-				assert(!ec);
+				BOOST_REQUIRE(!ec);
 
 				acceptor.set_option(boost::asio::socket_base::reuse_address(true));
 				acceptor.listen(1, ec);
-				assert(!ec);
+				BOOST_REQUIRE(!ec);
 
 				port = std::to_string(acceptor.local_endpoint(ec).port());
-				assert(!ec);
+				BOOST_REQUIRE(!ec);
 			} // acceptor destroyed here: the port is now free -> connect must be refused
 
 			HttpTransport http;
@@ -559,14 +538,14 @@ class test_HttpTransport
 			{
 				//https://stackoverflow.com/questions/15668309/c-assertion-function-to-check-that-exception-is-thrown
 				HttpResponse resp = http.get("127.0.0.1", port, "/");
-				std::cout << "#d994f9: connect to " << port << " unexpectedly succeeded" << std::endl;
+				BOOST_FAIL(std::string("#d994f9: connect to ") + port + " unexpectedly succeeded");
 			}
 			catch(const std::system_error& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 		}
 
 		static void test_unresponsive_endpoint_is_bounded()
@@ -590,19 +569,19 @@ class test_HttpTransport
 			boost::asio::ip::tcp::acceptor acceptor(io);
 
 			acceptor.open(boost::asio::ip::tcp::v4(), ec);
-			assert(!ec);
+			BOOST_REQUIRE(!ec);
 
 			acceptor.set_option(boost::asio::socket_base::reuse_address(true));
 			acceptor.listen(1, ec); // backlog 1: exactly one connection may sit in the accept queue
-			assert(!ec);
+			BOOST_REQUIRE(!ec);
 
 			const std::string port = std::to_string(acceptor.local_endpoint(ec).port());
-			assert(!ec);
+			BOOST_REQUIRE(!ec);
 
 			// Occupy the single accept-queue slot with a connection that is never accepted(): the endpoint stays unresponsive.
 			boost::asio::ip::tcp::socket filler(io);
 			filler.connect(boost::asio::ip::tcp::endpoint(boost::asio::ip::make_address("127.0.0.1"), acceptor.local_endpoint(ec).port()), ec);
-			assert(!ec); // loopback always works; the handshake completes and parks in the queue
+			BOOST_REQUIRE(!ec); // loopback always works; the handshake completes and parks in the queue
 
 			HttpTransport::Config config;
 			config.connect_timeout = std::chrono::milliseconds(500); // short: any connect wait must be bounded by this, not OS SYN retries
@@ -624,8 +603,8 @@ class test_HttpTransport
 
 			const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
 
-			assert(timedOut);
-			assert(elapsed_ms < 5000); // bounded by config, not the OS SYN-retry window (~15-75 s) or an unbounded read
+			BOOST_REQUIRE(timedOut);
+			BOOST_REQUIRE(elapsed_ms < 5000); // bounded by config, not the OS SYN-retry window (~15-75 s) or an unbounded read
 		}
 
 		static void test_max_response_size()
@@ -644,19 +623,24 @@ class test_HttpTransport
 			                         "\r\n" + big_body);
 
 			bool exceptionThrown = false;
+			bool unexpectedSuccess = false;
+			std::size_t bodySize = 0;
 
 			try
 			{
 				//https://stackoverflow.com/questions/15668309/c-assertion-function-to-check-that-exception-is-thrown
 				HttpResponse resp = http.get("127.0.0.1", server.port(), "/big");
-				std::cout << "#fd4b6c: response of " << resp.body.size() << " bytes was not rejected" << std::endl;
+				bodySize = resp.body.size();
+				unexpectedSuccess = true;
 			}
 			catch(const std::runtime_error& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			if (unexpectedSuccess) BOOST_FAIL(std::string("#fd4b6c: response of ") + std::to_string(bodySize) + " bytes was not rejected");
+
+			BOOST_REQUIRE(exceptionThrown);
 		}
 
 		static void test_content_length_overflow_rejected()
@@ -683,7 +667,7 @@ class test_HttpTransport
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 		}
 
 		static void test_async_content_length_overflow_rejected()
@@ -710,8 +694,8 @@ class test_HttpTransport
 
 			io.run(); // drives the async operations to completion (no-op if already done)
 
-			assert(calls == 1);
-			assert(ex != nullptr);
+			BOOST_REQUIRE(calls == 1);
+			BOOST_REQUIRE(ex != nullptr);
 		}
 
 		static void test_parse_random_inputs()
@@ -778,10 +762,10 @@ class test_HttpTransport
 
 			io.run(); // drives the async operations to completion (no-op if already done)
 
-			assert(calls == 1);
-			assert(ex == nullptr);
-			assert(resp.status_code == 200);
-			assert(resp.body == "hello");
+			BOOST_REQUIRE(calls == 1);
+			BOOST_REQUIRE(ex == nullptr);
+			BOOST_REQUIRE(resp.status_code == 200);
+			BOOST_REQUIRE(resp.body == "hello");
 		}
 
 		static void test_async_get_timeout()
@@ -795,14 +779,14 @@ class test_HttpTransport
 			boost::asio::ip::tcp::acceptor acceptor(accept_io);
 
 			acceptor.open(boost::asio::ip::tcp::v4(), ec);
-			assert(!ec);
+			BOOST_REQUIRE(!ec);
 
 			acceptor.set_option(boost::asio::socket_base::reuse_address(true));
 			acceptor.listen(1, ec);
-			assert(!ec);
+			BOOST_REQUIRE(!ec);
 
 			const std::string port = std::to_string(acceptor.local_endpoint(ec).port());
-			assert(!ec);
+			BOOST_REQUIRE(!ec);
 
 			std::thread holder([&acceptor, &accept_io]()
 			{
@@ -833,8 +817,8 @@ class test_HttpTransport
 			io.run(); // must return once the timeout delivers the result
 			holder.join();
 
-			assert(calls == 1);
-			assert(ex != nullptr);
+			BOOST_REQUIRE(calls == 1);
+			BOOST_REQUIRE(ex != nullptr);
 
 			bool timedOut = false;
 
@@ -847,7 +831,7 @@ class test_HttpTransport
 				timedOut = (e.code() == boost::asio::error::make_error_code(boost::asio::error::timed_out));
 			}
 
-			assert(timedOut);
+			BOOST_REQUIRE(timedOut);
 		}
 
 		static void test_slow_drip_sync_aborted()
@@ -863,14 +847,14 @@ class test_HttpTransport
 			boost::asio::ip::tcp::acceptor acceptor(accept_io);
 
 			acceptor.open(boost::asio::ip::tcp::v4(), ec);
-			assert(!ec);
+			BOOST_REQUIRE(!ec);
 
 			acceptor.set_option(boost::asio::socket_base::reuse_address(true));
 			acceptor.listen(1, ec);
-			assert(!ec);
+			BOOST_REQUIRE(!ec);
 
 			const std::string port = std::to_string(acceptor.local_endpoint(ec).port());
-			assert(!ec);
+			BOOST_REQUIRE(!ec);
 
 			std::thread holder([&acceptor, &accept_io]()
 			{
@@ -938,8 +922,8 @@ class test_HttpTransport
 			const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
 			holder.join();
 
-			assert(timedOut);
-			assert(elapsed_ms < 4000); // aborted by the overall budget, not after the drip ends (~1.5 s)
+			BOOST_REQUIRE(timedOut);
+			BOOST_REQUIRE(elapsed_ms < 4000); // aborted by the overall budget, not after the drip ends (~1.5 s)
 		}
 
 		static void test_slow_drip_async_aborted()
@@ -954,14 +938,14 @@ class test_HttpTransport
 			boost::asio::ip::tcp::acceptor acceptor(accept_io);
 
 			acceptor.open(boost::asio::ip::tcp::v4(), ec);
-			assert(!ec);
+			BOOST_REQUIRE(!ec);
 
 			acceptor.set_option(boost::asio::socket_base::reuse_address(true));
 			acceptor.listen(1, ec);
-			assert(!ec);
+			BOOST_REQUIRE(!ec);
 
 			const std::string port = std::to_string(acceptor.local_endpoint(ec).port());
-			assert(!ec);
+			BOOST_REQUIRE(!ec);
 
 			std::thread holder([&acceptor, &accept_io]()
 			{
@@ -1027,8 +1011,8 @@ class test_HttpTransport
 			io.run(); // must return once the overall budget delivers the result
 			holder.join();
 
-			assert(calls == 1);
-			assert(ex != nullptr);
+			BOOST_REQUIRE(calls == 1);
+			BOOST_REQUIRE(ex != nullptr);
 
 			bool timedOut = false;
 
@@ -1041,7 +1025,7 @@ class test_HttpTransport
 				timedOut = (e.code() == boost::asio::error::make_error_code(boost::asio::error::timed_out));
 			}
 
-			assert(timedOut);
+			BOOST_REQUIRE(timedOut);
 		}
 
 		static void test_async_get_errors()
@@ -1066,8 +1050,8 @@ class test_HttpTransport
 
 			io_invalid.run(); // no-op: the callback already fired synchronously
 
-			assert(calls == 1);
-			assert(ex_url != nullptr);
+			BOOST_REQUIRE(calls == 1);
+			BOOST_REQUIRE(ex_url != nullptr);
 
 			bool invalidArgument = false;
 
@@ -1080,7 +1064,7 @@ class test_HttpTransport
 				invalidArgument = true;
 			}
 
-			assert(invalidArgument);
+			BOOST_REQUIRE(invalidArgument);
 
 			// (b) connection refused: bind a port to get a free one, release it, then expect the connect to fail
 			std::string port;
@@ -1091,14 +1075,14 @@ class test_HttpTransport
 				boost::asio::ip::tcp::acceptor acceptor(io);
 
 				acceptor.open(boost::asio::ip::tcp::v4(), ec);
-				assert(!ec);
+				BOOST_REQUIRE(!ec);
 
 				acceptor.set_option(boost::asio::socket_base::reuse_address(true));
 				acceptor.listen(1, ec);
-				assert(!ec);
+				BOOST_REQUIRE(!ec);
 
 				port = std::to_string(acceptor.local_endpoint(ec).port());
-				assert(!ec);
+				BOOST_REQUIRE(!ec);
 			} // acceptor destroyed here: the port is now free -> connect must be refused
 
 			boost::asio::io_context io_refused;
@@ -1113,8 +1097,8 @@ class test_HttpTransport
 
 			io_refused.run();
 
-			assert(calls == 1);
-			assert(ex_refused != nullptr);
+			BOOST_REQUIRE(calls == 1);
+			BOOST_REQUIRE(ex_refused != nullptr);
 
 			bool systemError = false;
 
@@ -1127,7 +1111,7 @@ class test_HttpTransport
 				systemError = true;
 			}
 
-			assert(systemError);
+			BOOST_REQUIRE(systemError);
 		}
 
 		static void test_async_throwing_callback_does_not_terminate()
@@ -1152,7 +1136,7 @@ class test_HttpTransport
 			});
 
 			io_sync.run(); // no-op: the callback already fired synchronously
-			assert(sync_calls == 1);
+			BOOST_REQUIRE(sync_calls == 1);
 
 			// (b) asynchronous delivery path: bind a port to get a free one, release it, then expect connect refused
 			std::string port;
@@ -1163,14 +1147,14 @@ class test_HttpTransport
 				boost::asio::ip::tcp::acceptor acceptor(io);
 
 				acceptor.open(boost::asio::ip::tcp::v4(), ec);
-				assert(!ec);
+				BOOST_REQUIRE(!ec);
 
 				acceptor.set_option(boost::asio::socket_base::reuse_address(true));
 				acceptor.listen(1, ec);
-				assert(!ec);
+				BOOST_REQUIRE(!ec);
 
 				port = std::to_string(acceptor.local_endpoint(ec).port());
-				assert(!ec);
+				BOOST_REQUIRE(!ec);
 			} // acceptor destroyed here: the port is now free -> connect must be refused
 
 			boost::asio::io_context io_async;
@@ -1183,7 +1167,7 @@ class test_HttpTransport
 			});
 
 			io_async.run(); // the throwing callback fires inside this dispatch; it must be swallowed, not terminate
-			assert(async_calls == 1);
+			BOOST_REQUIRE(async_calls == 1);
 		}
 
 		static void test_large_head_response_is_bounded()
@@ -1208,9 +1192,9 @@ class test_HttpTransport
 			HttpResponse resp = http.get("127.0.0.1", server.port(), "/large-head");
 			const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
 
-			assert(resp.status_code == 200);
-			assert(resp.body.size() == body.size()); // full body received, nothing lost or truncated
-			assert(elapsed_ms < 8000);              // linear scan: well under the old quadratic cost (tens of seconds)
+			BOOST_REQUIRE(resp.status_code == 200);
+			BOOST_REQUIRE(resp.body.size() == body.size()); // full body received, nothing lost or truncated
+			BOOST_REQUIRE(elapsed_ms < 8000);              // linear scan: well under the old quadratic cost (tens of seconds)
 		}
 
 		static void test_default_max_response_size_bounds_tracker_traffic()
@@ -1238,7 +1222,7 @@ class test_HttpTransport
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 		}
 
 		static void test_trailing_bytes_after_content_length_discarded()
@@ -1257,22 +1241,141 @@ class test_HttpTransport
 			HttpTransport http;
 			HttpResponse resp = http.get("127.0.0.1", server.port(), "/splitting");
 
-			assert(resp.status_code == 200);
-			assert(resp.body == "hello"); // exactly the declared Content-Length bytes, nothing from the tail
+			BOOST_REQUIRE(resp.status_code == 200);
+			BOOST_REQUIRE(resp.body == "hello"); // exactly the declared Content-Length bytes, nothing from the tail
 		}
 
 
 };
 
 
-
-#ifndef FUZZER
-int main()
+BOOST_AUTO_TEST_CASE(test_parse_http_response)
 {
-	test_HttpTransport test;
-	return 0;
+	test_HttpTransport::test_parse_http_response();
 }
-#else
+
+BOOST_AUTO_TEST_CASE(test_parse_http_response_invalid)
+{
+	test_HttpTransport::test_parse_http_response_invalid();
+}
+
+BOOST_AUTO_TEST_CASE(test_content_length_of_head)
+{
+	test_HttpTransport::test_content_length_of_head();
+}
+
+BOOST_AUTO_TEST_CASE(test_header_lookup)
+{
+	test_HttpTransport::test_header_lookup();
+}
+
+BOOST_AUTO_TEST_CASE(test_url_scheme_validation)
+{
+	test_HttpTransport::test_url_scheme_validation();
+}
+
+BOOST_AUTO_TEST_CASE(test_request_component_validation)
+{
+	test_HttpTransport::test_request_component_validation();
+}
+
+BOOST_AUTO_TEST_CASE(test_port_range_validation)
+{
+	test_HttpTransport::test_port_range_validation();
+}
+
+BOOST_AUTO_TEST_CASE(test_get_local_server)
+{
+	test_HttpTransport::test_get_local_server();
+}
+
+BOOST_AUTO_TEST_CASE(test_get_no_content_length_split_writes)
+{
+	test_HttpTransport::test_get_no_content_length_split_writes();
+}
+
+BOOST_AUTO_TEST_CASE(test_url_ipv6_and_port)
+{
+	test_HttpTransport::test_url_ipv6_and_port();
+}
+
+BOOST_AUTO_TEST_CASE(test_get_connection_refused)
+{
+	test_HttpTransport::test_get_connection_refused();
+}
+
+BOOST_AUTO_TEST_CASE(test_unresponsive_endpoint_is_bounded)
+{
+	test_HttpTransport::test_unresponsive_endpoint_is_bounded();
+}
+
+BOOST_AUTO_TEST_CASE(test_max_response_size)
+{
+	test_HttpTransport::test_max_response_size();
+}
+
+BOOST_AUTO_TEST_CASE(test_content_length_overflow_rejected)
+{
+	test_HttpTransport::test_content_length_overflow_rejected();
+}
+
+BOOST_AUTO_TEST_CASE(test_async_content_length_overflow_rejected)
+{
+	test_HttpTransport::test_async_content_length_overflow_rejected();
+}
+
+BOOST_AUTO_TEST_CASE(test_async_get_local_server)
+{
+	test_HttpTransport::test_async_get_local_server();
+}
+
+BOOST_AUTO_TEST_CASE(test_async_get_timeout)
+{
+	test_HttpTransport::test_async_get_timeout();
+}
+
+BOOST_AUTO_TEST_CASE(test_slow_drip_sync_aborted)
+{
+	test_HttpTransport::test_slow_drip_sync_aborted();
+}
+
+BOOST_AUTO_TEST_CASE(test_slow_drip_async_aborted)
+{
+	test_HttpTransport::test_slow_drip_async_aborted();
+}
+
+BOOST_AUTO_TEST_CASE(test_async_get_errors)
+{
+	test_HttpTransport::test_async_get_errors();
+}
+
+BOOST_AUTO_TEST_CASE(test_async_throwing_callback_does_not_terminate)
+{
+	test_HttpTransport::test_async_throwing_callback_does_not_terminate();
+}
+
+BOOST_AUTO_TEST_CASE(test_large_head_response_is_bounded)
+{
+	test_HttpTransport::test_large_head_response_is_bounded();
+}
+
+BOOST_AUTO_TEST_CASE(test_default_max_response_size_bounds_tracker_traffic)
+{
+	test_HttpTransport::test_default_max_response_size_bounds_tracker_traffic();
+}
+
+BOOST_AUTO_TEST_CASE(test_trailing_bytes_after_content_length_discarded)
+{
+	test_HttpTransport::test_trailing_bytes_after_content_length_discarded();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_random_inputs)
+{
+	test_HttpTransport::test_parse_random_inputs();
+}
+#endif  // !FUZZER
+
+#ifdef FUZZER
 // fuzz_target.cc
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size)
 {

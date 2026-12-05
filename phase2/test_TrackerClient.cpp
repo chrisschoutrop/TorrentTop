@@ -1,10 +1,8 @@
 #include "TrackerClient.hpp"
 
-#include <cassert>
 #include <chrono>
 #include <cstdint>
 #include <exception>
-#include <iostream>
 #include <random>
 #include <string>
 #include <system_error>
@@ -13,46 +11,13 @@
 // Minimal single-shot local HTTP server so the announce() end-to-end tests need no external network (shared with test_HttpTransport).
 #include "local_test_server.hpp"
 
+#ifndef FUZZER
+#define BOOST_TEST_MODULE test_TrackerClient
+#include <boost/test/unit_test.hpp>
+
 class test_TrackerClient
 {
 	public:
-		test_TrackerClient()
-		{
-			test_percent_encode();
-			test_percent_encode_unreserved_punctuation();
-			test_build_announce_url();
-			test_parse_response_valid();
-			test_parse_response_failure_reason();
-			test_parse_response_malformed_peers();
-			test_parse_response_dict_list_peers();
-			test_parse_response_dict_list_peers_ip_validation();
-			test_parse_response_dict_list_peers_ipv4_mapped_normalization();
-			test_parse_response_dict_list_peers_malformed();
-			test_parse_response_peers6_valid();
-			test_parse_response_combined_peers_and_peers6();
-			test_parse_response_peers6_malformed();
-			test_parse_response_peer_limits();
-			test_parse_response_invalid();
-			test_parse_response_interval_bounds();
-			test_announce_local_server();
-			test_announce_failure_reason();
-			test_announce_non_200();
-			test_async_announce_local_server();
-			test_async_announce_non_200();
-			test_async_announce_malformed_bencode();
-			test_async_announce_throwing_callback_success_path();
-			test_async_announce_throwing_callback_failure_paths();
-			test_sanitize_for_logging_escapes_control_bytes();
-			test_parse_response_failure_reason_escaped();
-			test_announce_malicious_url_rejected();
-			test_announce_non200_url_sanitized();
-			test_announce_all_multi_tracker_success_and_dedup();
-			test_announce_all_partial_failure_isolation();
-			test_announce_all_empty_url_list();
-			test_announce_all_deduplicates_duplicate_urls();
-			test_announce_all_caps_distinct_tracker_count();
-		}
-
 		static void test_percent_encode_unreserved_punctuation()
 		{
 			/*
@@ -62,7 +27,7 @@ class test_TrackerClient
 			*/
 			const uint8_t input[] = {'-', '_', '.', '~', 'a', 'Z', '7'};
 
-			assert(TrackerClient::percent_encode(input, sizeof(input)) == "-_.~aZ7");
+			BOOST_REQUIRE(TrackerClient::percent_encode(input, sizeof(input)) == "-_.~aZ7");
 		}
 
 		static void test_percent_encode()
@@ -75,7 +40,7 @@ class test_TrackerClient
 			*/
 			const uint8_t input[] = {0x00, 0x2F, 0x3F, 0x26, 0x3D, 'a', 'Z', '7', 0xFF};
 
-			assert(TrackerClient::percent_encode(input, sizeof(input)) == "%00%2F%3F%26%3DaZ7%FF");
+			BOOST_REQUIRE(TrackerClient::percent_encode(input, sizeof(input)) == "%00%2F%3F%26%3DaZ7%FF");
 		}
 
 		static void test_build_announce_url()
@@ -127,31 +92,31 @@ class test_TrackerClient
 			const std::string expected_peer_id = "TT0001" + nul_14;
 
 			// event == None: no event parameter at all.
-			assert(TrackerClient().build_announce_url(req) ==
-			       "http://tracker.example.org/announce?info_hash=" + expected_info_hash +
-			       "&peer_id=" + expected_peer_id +
-			       "&port=6881&uploaded=12345&downloaded=67890&left=111222333&compact=1");
+			BOOST_REQUIRE(TrackerClient().build_announce_url(req) ==
+			              "http://tracker.example.org/announce?info_hash=" + expected_info_hash +
+			              "&peer_id=" + expected_peer_id +
+			              "&port=6881&uploaded=12345&downloaded=67890&left=111222333&compact=1");
 
 			// event == Started: appended as the last parameter.
 			req.event = AnnounceEvent::Started;
-			assert(TrackerClient().build_announce_url(req) ==
-			       "http://tracker.example.org/announce?info_hash=" + expected_info_hash +
-			       "&peer_id=" + expected_peer_id +
-			       "&port=6881&uploaded=12345&downloaded=67890&left=111222333&compact=1&event=started");
+			BOOST_REQUIRE(TrackerClient().build_announce_url(req) ==
+			              "http://tracker.example.org/announce?info_hash=" + expected_info_hash +
+			              "&peer_id=" + expected_peer_id +
+			              "&port=6881&uploaded=12345&downloaded=67890&left=111222333&compact=1&event=started");
 
 			// event == Stopped / Completed.
 			req.event = AnnounceEvent::Stopped;
-			assert(TrackerClient().build_announce_url(req).ends_with("&event=stopped"));
+			BOOST_REQUIRE(TrackerClient().build_announce_url(req).ends_with("&event=stopped"));
 			req.event = AnnounceEvent::Completed;
-			assert(TrackerClient().build_announce_url(req).ends_with("&event=completed"));
+			BOOST_REQUIRE(TrackerClient().build_announce_url(req).ends_with("&event=completed"));
 
 			// announce_url that already carries a query string: parameters are appended with '&'.
 			req.announce_url = "http://tracker.example.org/announce?min_interval=30";
 			req.event = AnnounceEvent::None;
-			assert(TrackerClient().build_announce_url(req) ==
-			       "http://tracker.example.org/announce?min_interval=30&info_hash=" + expected_info_hash +
-			       "&peer_id=" + expected_peer_id +
-			       "&port=6881&uploaded=12345&downloaded=67890&left=111222333&compact=1");
+			BOOST_REQUIRE(TrackerClient().build_announce_url(req) ==
+			              "http://tracker.example.org/announce?min_interval=30&info_hash=" + expected_info_hash +
+			              "&peer_id=" + expected_peer_id +
+			              "&port=6881&uploaded=12345&downloaded=67890&left=111222333&compact=1");
 		}
 
 		static void test_parse_response_valid()
@@ -171,13 +136,13 @@ class test_TrackerClient
 
 			const AnnounceResponse resp = TrackerClient::parse_response(body);
 
-			assert(!resp.failure_reason.has_value());
-			assert(resp.interval == 3600);
-			assert(resp.peers.size() == 2);
-			assert(resp.peers[0].ip == "192.168.1.1");
-			assert(resp.peers[0].port == 6881); // host byte order, not big-endian
-			assert(resp.peers[1].ip == "10.0.0.255");
-			assert(resp.peers[1].port == 443);
+			BOOST_REQUIRE(!resp.failure_reason.has_value());
+			BOOST_REQUIRE(resp.interval == 3600);
+			BOOST_REQUIRE(resp.peers.size() == 2);
+			BOOST_REQUIRE(resp.peers[0].ip == "192.168.1.1");
+			BOOST_REQUIRE(resp.peers[0].port == 6881); // host byte order, not big-endian
+			BOOST_REQUIRE(resp.peers[1].ip == "10.0.0.255");
+			BOOST_REQUIRE(resp.peers[1].port == 443);
 		}
 
 		static void test_parse_response_failure_reason()
@@ -189,10 +154,10 @@ class test_TrackerClient
 			// d 14:"failure reason" 6:"paused" e   ("paused" is 6 characters; one 'e' closes the dict)
 			const AnnounceResponse resp = TrackerClient::parse_response("d14:failure reason6:pausede");
 
-			assert(resp.failure_reason.has_value());
-			assert(*resp.failure_reason == "paused");
-			assert(resp.interval == 0);
-			assert(resp.peers.empty());
+			BOOST_REQUIRE(resp.failure_reason.has_value());
+			BOOST_REQUIRE(*resp.failure_reason == "paused");
+			BOOST_REQUIRE(resp.interval == 0);
+			BOOST_REQUIRE(resp.peers.empty());
 		}
 
 		static void test_parse_response_malformed_peers()
@@ -208,32 +173,32 @@ class test_TrackerClient
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d5:peers5:12345e");
-				std::cout << "#58b31d: 5-byte peers string was not rejected" << std::endl;
+				BOOST_FAIL("#58b31d: 5-byte peers string was not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			exceptionThrown = false;
 
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d5:peers7:1234567e");
-				std::cout << "#712312: 7-byte peers string was not rejected" << std::endl;
+				BOOST_FAIL("#712312: 7-byte peers string was not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			const AnnounceResponse resp_empty = TrackerClient::parse_response("d5:peers0:e");
-			assert(resp_empty.peers.empty());
-			assert(!resp_empty.failure_reason.has_value());
+			BOOST_REQUIRE(resp_empty.peers.empty());
+			BOOST_REQUIRE(!resp_empty.failure_reason.has_value());
 		}
 
 		static void test_parse_response_dict_list_peers()
@@ -247,12 +212,12 @@ class test_TrackerClient
 			*/
 			const AnnounceResponse resp = TrackerClient::parse_response("d5:peersld2:ip11:192.168.1.17:peer id4:abcd4:porti6881eed2:ip12:203.0.113.774:porti51413eeee");
 
-			assert(!resp.failure_reason.has_value());
-			assert(resp.peers.size() == 2);
-			assert(resp.peers[0].ip == "192.168.1.1");
-			assert(resp.peers[0].port == 6881); // host byte order, not big-endian
-			assert(resp.peers[1].ip == "203.0.113.77");
-			assert(resp.peers[1].port == 51413);
+			BOOST_REQUIRE(!resp.failure_reason.has_value());
+			BOOST_REQUIRE(resp.peers.size() == 2);
+			BOOST_REQUIRE(resp.peers[0].ip == "192.168.1.1");
+			BOOST_REQUIRE(resp.peers[0].port == 6881); // host byte order, not big-endian
+			BOOST_REQUIRE(resp.peers[1].ip == "203.0.113.77");
+			BOOST_REQUIRE(resp.peers[1].port == 51413);
 		}
 
 		static void test_parse_response_dict_list_peers_ip_validation()
@@ -269,28 +234,28 @@ class test_TrackerClient
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d5:peersld2:ip12:peer.example4:porti51413eeee");
-				std::cout << "#b8e0f4: hostname \"ip\" was not rejected" << std::endl;
+				BOOST_FAIL("#b8e0f4: hostname \"ip\" was not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			exceptionThrown = false;
 
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d5:peersld2:ip0:e4:porti6881eeee");
-				std::cout << "#d3f5a7: empty \"ip\" was not rejected" << std::endl;
+				BOOST_FAIL("#d3f5a7: empty \"ip\" was not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 		}
 
 		static void test_parse_response_dict_list_peers_ipv4_mapped_normalization()
@@ -302,16 +267,16 @@ class test_TrackerClient
 			*/
 			const AnnounceResponse resp = TrackerClient::parse_response("d5:peersld2:ip15:::ffff:10.0.0.14:porti6881eeee");
 
-			assert(!resp.failure_reason.has_value());
-			assert(resp.peers.size() == 1);
-			assert(resp.peers[0].ip == "10.0.0.1"); // normalized from "::ffff:a00::1" form to dotted-quad
-			assert(resp.peers[0].port == 6881);
+			BOOST_REQUIRE(!resp.failure_reason.has_value());
+			BOOST_REQUIRE(resp.peers.size() == 1);
+			BOOST_REQUIRE(resp.peers[0].ip == "10.0.0.1"); // normalized from "::ffff:a00::1" form to dotted-quad
+			BOOST_REQUIRE(resp.peers[0].port == 6881);
 
 			// A plain IPv4 literal and its mapped form must normalize identically (dedup key equivalence).
 			const AnnounceResponse resp_plain = TrackerClient::parse_response("d5:peersld2:ip8:10.0.0.14:porti6881eeee");
 
-			assert(resp_plain.peers.size() == 1);
-			assert(resp_plain.peers[0].ip == "10.0.0.1");
+			BOOST_REQUIRE(resp_plain.peers.size() == 1);
+			BOOST_REQUIRE(resp_plain.peers[0].ip == "10.0.0.1");
 		}
 
 		static void test_parse_response_dict_list_peers_malformed()
@@ -330,84 +295,84 @@ class test_TrackerClient
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d5:peersli1eee");
-				std::cout << "#45f4a4: non-dict peers list element was not rejected" << std::endl;
+				BOOST_FAIL("#45f4a4: non-dict peers list element was not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			exceptionThrown = false;
 
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d5:peersld4:porti6881eeee");
-				std::cout << "#788048: peers dict entry without \"ip\" was not rejected" << std::endl;
+				BOOST_FAIL("#788048: peers dict entry without \"ip\" was not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			exceptionThrown = false;
 
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d5:peersld2:ip11:192.168.1.1eee");
-				std::cout << "#57f026: peers dict entry without \"port\" was not rejected" << std::endl;
+				BOOST_FAIL("#57f026: peers dict entry without \"port\" was not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			exceptionThrown = false;
 
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d5:peersld2:ipi1e4:porti6881eeee");
-				std::cout << "#63100e: non-bytes \"ip\" was not rejected" << std::endl;
+				BOOST_FAIL("#63100e: non-bytes \"ip\" was not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			exceptionThrown = false;
 
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d5:peersld2:ip11:192.168.1.14:porti-1eeee");
-				std::cout << "#26d195: negative port was not rejected" << std::endl;
+				BOOST_FAIL("#26d195: negative port was not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			exceptionThrown = false;
 
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d5:peersld2:ip11:192.168.1.14:porti70000eeee");
-				std::cout << "#4badfa: port above 65535 was not rejected" << std::endl;
+				BOOST_FAIL("#4badfa: port above 65535 was not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 		}
 
 		static void test_parse_response_peers6_valid()
@@ -430,12 +395,12 @@ class test_TrackerClient
 
 			const AnnounceResponse resp = TrackerClient::parse_response(body);
 
-			assert(!resp.failure_reason.has_value());
-			assert(resp.peers.size() == 2);
-			assert(resp.peers[0].ip == "2001:db8::1"); // canonical compressed form via boost::asio
-			assert(resp.peers[0].port == 6881);        // host byte order, not big-endian
-			assert(resp.peers[1].ip == "::1");
-			assert(resp.peers[1].port == 51413);
+			BOOST_REQUIRE(!resp.failure_reason.has_value());
+			BOOST_REQUIRE(resp.peers.size() == 2);
+			BOOST_REQUIRE(resp.peers[0].ip == "2001:db8::1"); // canonical compressed form via boost::asio
+			BOOST_REQUIRE(resp.peers[0].port == 6881);        // host byte order, not big-endian
+			BOOST_REQUIRE(resp.peers[1].ip == "::1");
+			BOOST_REQUIRE(resp.peers[1].port == 51413);
 		}
 
 		static void test_parse_response_combined_peers_and_peers6()
@@ -459,11 +424,11 @@ class test_TrackerClient
 
 			const AnnounceResponse resp = TrackerClient::parse_response(body);
 
-			assert(resp.peers.size() == 2);
-			assert(resp.peers[0].ip == "192.168.1.2");
-			assert(resp.peers[0].port == 6881);
-			assert(resp.peers[1].ip == "2001:db8::1");
-			assert(resp.peers[1].port == 51413);
+			BOOST_REQUIRE(resp.peers.size() == 2);
+			BOOST_REQUIRE(resp.peers[0].ip == "192.168.1.2");
+			BOOST_REQUIRE(resp.peers[0].port == 6881);
+			BOOST_REQUIRE(resp.peers[1].ip == "2001:db8::1");
+			BOOST_REQUIRE(resp.peers[1].port == 51413);
 		}
 
 		static void test_parse_response_peers6_malformed()
@@ -477,28 +442,28 @@ class test_TrackerClient
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d6:peers617:01234567890123456e");
-				std::cout << "#9c1506: 17-byte peers6 string was not rejected" << std::endl;
+				BOOST_FAIL("#9c1506: 17-byte peers6 string was not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			exceptionThrown = false;
 
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d6:peers6i1ee");
-				std::cout << "#692d38: non-bytes peers6 was not rejected" << std::endl;
+				BOOST_FAIL("#692d38: non-bytes peers6 was not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 		}
 
 		static void test_parse_response_peer_limits()
@@ -522,14 +487,14 @@ class test_TrackerClient
 				body += "e";
 
 				const AnnounceResponse resp = TrackerClient::parse_response(body);
-				std::cout << "#a1b2c3: compact peers above limit were not rejected" << std::endl;
+				BOOST_FAIL("#a1b2c3: compact peers above limit were not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			// 2) List-form peers just above the cap.
 			exceptionThrown = false;
@@ -547,14 +512,14 @@ class test_TrackerClient
 				body += "ee";
 
 				const AnnounceResponse resp = TrackerClient::parse_response(body);
-				std::cout << "#b7a8c9: list peers above limit were not rejected" << std::endl;
+				BOOST_FAIL("#b7a8c9: list peers above limit were not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			// 3) Combined peers + peers6 exceeding the total cap.
 			exceptionThrown = false;
@@ -569,14 +534,14 @@ class test_TrackerClient
 				body += "e";
 
 				const AnnounceResponse resp = TrackerClient::parse_response(body);
-				std::cout << "#c3d4e5: combined peers+peers6 above limit were not rejected" << std::endl;
+				BOOST_FAIL("#c3d4e5: combined peers+peers6 above limit were not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			// 4) A small peer list below the cap still parses.
 			std::string body_ok = "d5:peers12:";
@@ -587,7 +552,7 @@ class test_TrackerClient
 			body_ok += "e";
 
 			const AnnounceResponse resp_ok = TrackerClient::parse_response(body_ok);
-			assert(resp_ok.peers.size() == 2);
+			BOOST_REQUIRE(resp_ok.peers.size() == 2);
 		}
 
 		static void test_parse_response_invalid()
@@ -602,33 +567,33 @@ class test_TrackerClient
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("i42e");
-				std::cout << "#0dc596: non-dict top level was not rejected" << std::endl;
+				BOOST_FAIL("#0dc596: non-dict top level was not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			// d 8:"interval" i3600e e   (the integer's 'e' and the dict-closing 'e' are distinct)
 			const AnnounceResponse resp_interval_only = TrackerClient::parse_response("d8:intervali3600ee");
-			assert(resp_interval_only.interval == 3600);
-			assert(resp_interval_only.peers.empty());
+			BOOST_REQUIRE(resp_interval_only.interval == 3600);
+			BOOST_REQUIRE(resp_interval_only.peers.empty());
 
 			exceptionThrown = false;
 
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d5:peersi1ee");
-				std::cout << "#3e4c10: non-bytes peers was not rejected" << std::endl;
+				BOOST_FAIL("#3e4c10: non-bytes peers was not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			// Valid bencode followed by trailing bytes -> the whole body must be consumed, reject.
 			exceptionThrown = false;
@@ -636,14 +601,14 @@ class test_TrackerClient
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d8:intervali60eextra");
-				std::cout << "#b3e2ad: trailing bytes after top-level value were not rejected" << std::endl;
+				BOOST_FAIL("#b3e2ad: trailing bytes after top-level value were not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 		}
 
 		static void test_parse_response_interval_bounds()
@@ -664,51 +629,55 @@ class test_TrackerClient
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d8:intervali-1ee"); // trailing 'e' closes the dict
-				std::cout << "#b8e4f1: negative interval was not rejected" << std::endl;
+				BOOST_FAIL("#b8e4f1: negative interval was not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			exceptionThrown = false;
 
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d8:intervali604801ee"); // 7 days + 1 s; trailing 'e' closes the dict
-				std::cout << "#e1f0a7: interval above the 7-day cap was not rejected" << std::endl;
+				BOOST_FAIL("#e1f0a7: interval above the 7-day cap was not rejected");
 			}
 			catch (const std::invalid_argument& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			// INT64_MAX fits in int64_t, so it is parsed by the bencode parser and then rejected here by the M1 bound;
 			// values beyond INT64_MAX would already be rejected by the bencode parser (from_chars overflow).
 			exceptionThrown = false;
 
+			bool unexpectedSuccess = false;
+
 			try
 			{
 				const AnnounceResponse resp = TrackerClient::parse_response("d8:intervali9223372036854775807ee"); // trailing 'e' closes the dict
-				std::cout << "#2f8a4e: INT64_MAX interval was not rejected" << std::endl;
+				unexpectedSuccess = true;
 			}
 			catch (const std::exception& e) // bencode parser throws runtime_error on overflow, invalid_argument otherwise
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			if (unexpectedSuccess) BOOST_FAIL("#2f8a4e: INT64_MAX interval was not rejected");
+
+			BOOST_REQUIRE(exceptionThrown);
 
 			// Bounds are inclusive: 0 and exactly kMaxIntervalSeconds (604800 s) must be accepted.
 			const AnnounceResponse resp_zero = TrackerClient::parse_response("d8:intervali0ee"); // trailing 'e' closes the dict
-			assert(resp_zero.interval == 0);
+			BOOST_REQUIRE(resp_zero.interval == 0);
 
 			const AnnounceResponse resp_max = TrackerClient::parse_response("d8:intervali604800ee"); // trailing 'e' closes the dict
-			assert(resp_max.interval == 604800);
+			BOOST_REQUIRE(resp_max.interval == 604800);
 		}
 
 		static void test_announce_local_server()
@@ -736,15 +705,15 @@ class test_TrackerClient
 
 			const AnnounceResponse resp = TrackerClient().announce(req);
 
-			assert(resp.interval == 3600);
-			assert(resp.peers.size() == 1);
-			assert(resp.peers[0].ip == "192.168.1.1");
-			assert(resp.peers[0].port == 6881);
+			BOOST_REQUIRE(resp.interval == 3600);
+			BOOST_REQUIRE(resp.peers.size() == 1);
+			BOOST_REQUIRE(resp.peers[0].ip == "192.168.1.1");
+			BOOST_REQUIRE(resp.peers[0].port == 6881);
 
 			// The raw request line must contain the percent-encoded info_hash (NUL -> %00).
 			const std::string& request = server.last_request();
-			assert(request.rfind("GET /announce?info_hash=%00", 0) != std::string::npos);
-			assert(request.find("&compact=1") != std::string::npos);
+			BOOST_REQUIRE(request.rfind("GET /announce?info_hash=%00", 0) != std::string::npos);
+			BOOST_REQUIRE(request.find("&compact=1") != std::string::npos);
 		}
 
 		static void test_announce_failure_reason()
@@ -766,10 +735,10 @@ class test_TrackerClient
 
 			const AnnounceResponse resp = TrackerClient().announce(req); // must not throw on a failure reason
 
-			assert(resp.failure_reason.has_value());
-			assert(*resp.failure_reason == "invalid infohash");
-			assert(resp.interval == 0);
-			assert(resp.peers.empty());
+			BOOST_REQUIRE(resp.failure_reason.has_value());
+			BOOST_REQUIRE(*resp.failure_reason == "invalid infohash");
+			BOOST_REQUIRE(resp.interval == 0);
+			BOOST_REQUIRE(resp.peers.empty());
 		}
 
 		static void test_announce_non_200()
@@ -786,18 +755,21 @@ class test_TrackerClient
 			req.announce_url = "http://127.0.0.1:" + server.port() + "/announce";
 
 			bool exceptionThrown = false;
+			bool unexpectedSuccess = false;
 
 			try
 			{
 				const AnnounceResponse resp = TrackerClient().announce(req);
-				std::cout << "#2f0ac0: HTTP 503 was not rejected" << std::endl;
+				unexpectedSuccess = true;
 			}
 			catch (const std::runtime_error& e)
 			{
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			if (unexpectedSuccess) BOOST_FAIL("#2f0ac0: HTTP 503 was not rejected");
+
+			BOOST_REQUIRE(exceptionThrown);
 		}
 
 		static void test_async_announce_local_server()
@@ -837,17 +809,17 @@ class test_TrackerClient
 
 			io.run(); // drives the async operations to completion (no-op if already done)
 
-			assert(calls == 1);
-			assert(ex == nullptr);
-			assert(resp.interval == 3600);
-			assert(resp.peers.size() == 1);
-			assert(resp.peers[0].ip == "192.168.1.1");
-			assert(resp.peers[0].port == 6881);
+			BOOST_REQUIRE(calls == 1);
+			BOOST_REQUIRE(ex == nullptr);
+			BOOST_REQUIRE(resp.interval == 3600);
+			BOOST_REQUIRE(resp.peers.size() == 1);
+			BOOST_REQUIRE(resp.peers[0].ip == "192.168.1.1");
+			BOOST_REQUIRE(resp.peers[0].port == 6881);
 
 			// The raw request line must contain the percent-encoded info_hash (NUL -> %00).
 			const std::string& request = server.last_request();
-			assert(request.rfind("GET /announce?info_hash=%00", 0) != std::string::npos);
-			assert(request.find("&compact=1") != std::string::npos);
+			BOOST_REQUIRE(request.rfind("GET /announce?info_hash=%00", 0) != std::string::npos);
+			BOOST_REQUIRE(request.find("&compact=1") != std::string::npos);
 		}
 
 		static void test_async_announce_non_200()
@@ -876,8 +848,8 @@ class test_TrackerClient
 
 			io.run();
 
-			assert(calls == 1);
-			assert(ex != nullptr);
+			BOOST_REQUIRE(calls == 1);
+			BOOST_REQUIRE(ex != nullptr);
 
 			bool exceptionThrown = false;
 
@@ -890,7 +862,7 @@ class test_TrackerClient
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 		}
 
 		static void test_async_announce_malformed_bencode()
@@ -920,8 +892,8 @@ class test_TrackerClient
 
 			io.run();
 
-			assert(calls == 1);
-			assert(ex != nullptr);
+			BOOST_REQUIRE(calls == 1);
+			BOOST_REQUIRE(ex != nullptr);
 
 			bool exceptionThrown = false;
 
@@ -934,7 +906,7 @@ class test_TrackerClient
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 		}
 
 		static void test_async_announce_throwing_callback_success_path()
@@ -965,7 +937,7 @@ class test_TrackerClient
 
 			io.run(); // must return normally; a throwing callback used to call std::terminate() here
 
-			assert(calls == 1);
+			BOOST_REQUIRE(calls == 1);
 		}
 
 		static void test_async_announce_throwing_callback_failure_paths()
@@ -994,7 +966,7 @@ class test_TrackerClient
 				TrackerClient().async_announce(io, req, [&calls](std::exception_ptr e, AnnounceResponse)
 				{
 					calls++;
-					assert(e != nullptr);
+					BOOST_REQUIRE(e != nullptr);
 					throw 42; // non-std::exception type: exercises the catch(...) branch of invoke_on_complete()
 				});
 
@@ -1010,14 +982,14 @@ class test_TrackerClient
 				TrackerClient().async_announce(io, req, [&calls](std::exception_ptr e, AnnounceResponse)
 				{
 					calls++;
-					assert(e != nullptr);
+					BOOST_REQUIRE(e != nullptr);
 					throw std::runtime_error("#8d3c91: simulated user callback failure");
 				});
 
 				io.run();
 			}
 
-			assert(calls == 2); // one delivery per path, no terminate in between
+			BOOST_REQUIRE(calls == 2); // one delivery per path, no terminate in between
 		}
 
 		static void test_sanitize_for_logging_escapes_control_bytes()
@@ -1029,10 +1001,10 @@ class test_TrackerClient
 			    "abc 123"              -> "abc 123"                    (unchanged)
 			*/
 			const std::string escaped = TrackerClient::sanitize_for_logging("\r\n\x1b[31mhello\x7f");
-			assert(escaped == "\\r\\n\\x1B[31mhello\\x7F");
+			BOOST_REQUIRE(escaped == "\\r\\n\\x1B[31mhello\\x7F");
 
 			const std::string plain = TrackerClient::sanitize_for_logging("abc 123");
-			assert(plain == "abc 123");
+			BOOST_REQUIRE(plain == "abc 123");
 		}
 
 		static void test_parse_response_failure_reason_escaped()
@@ -1047,8 +1019,8 @@ class test_TrackerClient
 
 			const AnnounceResponse resp = TrackerClient::parse_response(body);
 
-			assert(resp.failure_reason.has_value());
-			assert(*resp.failure_reason == "FAKE\\r\\n\\x1B[2J ok"); // escaped, not raw control bytes
+			BOOST_REQUIRE(resp.failure_reason.has_value());
+			BOOST_REQUIRE(*resp.failure_reason == "FAKE\\r\\n\\x1B[2J ok"); // escaped, not raw control bytes
 		}
 
 		static void test_announce_malicious_url_rejected()
@@ -1075,10 +1047,10 @@ class test_TrackerClient
 				message = e.what();
 			}
 
-			assert(exceptionThrown);
-			assert(message.find('\r') == std::string::npos); // no raw control byte survives into the message
-			assert(message.find('\n') == std::string::npos);
-			assert(message.find("\x1b") == std::string::npos);
+			BOOST_REQUIRE(exceptionThrown);
+			BOOST_REQUIRE(message.find('\r') == std::string::npos); // no raw control byte survives into the message
+			BOOST_REQUIRE(message.find('\n') == std::string::npos);
+			BOOST_REQUIRE(message.find("\x1b") == std::string::npos);
 		}
 
 		static void test_announce_non200_url_sanitized()
@@ -1108,9 +1080,9 @@ class test_TrackerClient
 				message = e.what();
 			}
 
-			assert(exceptionThrown);
-			assert(message.find("503") != std::string::npos); // the non-200 status is reported
-			assert(message.find('\r') == std::string::npos);  // no raw control byte survives into the message
+			BOOST_REQUIRE(exceptionThrown);
+			BOOST_REQUIRE(message.find("503") != std::string::npos); // the non-200 status is reported
+			BOOST_REQUIRE(message.find('\r') == std::string::npos);  // no raw control byte survives into the message
 		}
 
 		static std::string make_announce_body(int64_t interval, const std::vector<std::array<uint8_t, 6>>& peers)
@@ -1166,28 +1138,28 @@ class test_TrackerClient
 
 			const MultiAnnounceResult out = TrackerClient().announce_all({url_a, url_b, url_c}, req);
 
-			assert(out.results.size() == 3); // one entry per input URL
-			assert(out.results[0].announce_url == url_a); // input order preserved
-			assert(out.results[1].announce_url == url_b);
-			assert(out.results[2].announce_url == url_c);
+			BOOST_REQUIRE(out.results.size() == 3); // one entry per input URL
+			BOOST_REQUIRE(out.results[0].announce_url == url_a); // input order preserved
+			BOOST_REQUIRE(out.results[1].announce_url == url_b);
+			BOOST_REQUIRE(out.results[2].announce_url == url_c);
 
 			for (const TrackerResult& tr : out.results)
 			{
-				assert(tr.error == nullptr);
-				assert(tr.response.has_value());
+				BOOST_REQUIRE(tr.error == nullptr);
+				BOOST_REQUIRE(tr.response.has_value());
 			}
 
-			assert(out.peers.size() == 4); // deduplicated union: p1, p2 from A; p3 from B; p4 from C
-			assert(out.peers[0].ip == "1.2.3.4");
-			assert(out.peers[0].port == 6881);
-			assert(out.peers[1].ip == "5.6.7.8");
-			assert(out.peers[1].port == 6882);
-			assert(out.peers[2].ip == "9.10.11.12");
-			assert(out.peers[2].port == 6883);
-			assert(out.peers[3].ip == "13.14.15.16");
-			assert(out.peers[3].port == 6884);
+			BOOST_REQUIRE(out.peers.size() == 4); // deduplicated union: p1, p2 from A; p3 from B; p4 from C
+			BOOST_REQUIRE(out.peers[0].ip == "1.2.3.4");
+			BOOST_REQUIRE(out.peers[0].port == 6881);
+			BOOST_REQUIRE(out.peers[1].ip == "5.6.7.8");
+			BOOST_REQUIRE(out.peers[1].port == 6882);
+			BOOST_REQUIRE(out.peers[2].ip == "9.10.11.12");
+			BOOST_REQUIRE(out.peers[2].port == 6883);
+			BOOST_REQUIRE(out.peers[3].ip == "13.14.15.16");
+			BOOST_REQUIRE(out.peers[3].port == 6884);
 
-			assert(out.min_interval == 900); // smallest of 1800/900/3600
+			BOOST_REQUIRE(out.min_interval == 900); // smallest of 1800/900/3600
 		}
 
 		static void test_announce_all_partial_failure_isolation()
@@ -1233,21 +1205,21 @@ class test_TrackerClient
 			catch (const std::exception& e)
 			{
 				threw = true;
-				std::cout << "#075290: announce_all threw unexpectedly: " << e.what() << std::endl;
+				BOOST_FAIL(std::string("#075290: announce_all threw unexpectedly: ") + e.what());
 			}
 
-			assert(!threw); // per-tracker failures must be isolated in TrackerResult, not thrown
-			assert(out.results.size() == 3);
+			BOOST_REQUIRE(!threw); // per-tracker failures must be isolated in TrackerResult, not thrown
+			BOOST_REQUIRE(out.results.size() == 3);
 
 			// Tracker 1: healthy -> parsed response with peers, no error.
-			assert(out.results[0].error == nullptr);
-			assert(out.results[0].response.has_value());
-			assert(!out.results[0].response->failure_reason.has_value());
-			assert(out.results[0].response->peers.size() == 1);
+			BOOST_REQUIRE(out.results[0].error == nullptr);
+			BOOST_REQUIRE(out.results[0].response.has_value());
+			BOOST_REQUIRE(!out.results[0].response->failure_reason.has_value());
+			BOOST_REQUIRE(out.results[0].response->peers.size() == 1);
 
 			// Tracker 2: HTTP 503 -> error populated, no response.
-			assert(out.results[1].error != nullptr);
-			assert(!out.results[1].response.has_value());
+			BOOST_REQUIRE(out.results[1].error != nullptr);
+			BOOST_REQUIRE(!out.results[1].response.has_value());
 
 			bool exceptionThrown = false;
 
@@ -1260,19 +1232,19 @@ class test_TrackerClient
 				exceptionThrown = true;
 			}
 
-			assert(exceptionThrown);
+			BOOST_REQUIRE(exceptionThrown);
 
 			// Tracker 3: bencoded "failure reason" -> parsed response, no error, contributes nothing.
-			assert(out.results[2].error == nullptr);
-			assert(out.results[2].response.has_value());
-			assert(out.results[2].response->failure_reason.has_value());
-			assert(*out.results[2].response->failure_reason == "invalid infohash");
+			BOOST_REQUIRE(out.results[2].error == nullptr);
+			BOOST_REQUIRE(out.results[2].response.has_value());
+			BOOST_REQUIRE(out.results[2].response->failure_reason.has_value());
+			BOOST_REQUIRE(*out.results[2].response->failure_reason == "invalid infohash");
 
 			// Aggregate: only the healthy tracker's peer survives; its interval is the minimum.
-			assert(out.peers.size() == 1);
-			assert(out.peers[0].ip == "1.2.3.4");
-			assert(out.peers[0].port == 6881);
-			assert(out.min_interval == 1800);
+			BOOST_REQUIRE(out.peers.size() == 1);
+			BOOST_REQUIRE(out.peers[0].ip == "1.2.3.4");
+			BOOST_REQUIRE(out.peers[0].port == 6881);
+			BOOST_REQUIRE(out.min_interval == 1800);
 		}
 
 		static void test_announce_all_empty_url_list()
@@ -1286,9 +1258,9 @@ class test_TrackerClient
 
 			const MultiAnnounceResult out = TrackerClient().announce_all({}, req);
 
-			assert(out.results.empty());
-			assert(out.peers.empty());
-			assert(out.min_interval == 0);
+			BOOST_REQUIRE(out.results.empty());
+			BOOST_REQUIRE(out.peers.empty());
+			BOOST_REQUIRE(out.min_interval == 0);
 		}
 
 		static void test_announce_all_deduplicates_duplicate_urls()
@@ -1314,12 +1286,12 @@ class test_TrackerClient
 
 			const MultiAnnounceResult out = TrackerClient().announce_all({url, url, url}, req); // same URL three times
 
-			assert(out.results.size() == 1); // duplicates collapsed to a single entry (first occurrence wins)
-			assert(out.results[0].announce_url == url);
-			assert(out.results[0].error == nullptr);
-			assert(out.results[0].response.has_value());
-			assert(out.peers.size() == 1);
-			assert(out.min_interval == 1800);
+			BOOST_REQUIRE(out.results.size() == 1); // duplicates collapsed to a single entry (first occurrence wins)
+			BOOST_REQUIRE(out.results[0].announce_url == url);
+			BOOST_REQUIRE(out.results[0].error == nullptr);
+			BOOST_REQUIRE(out.results[0].response.has_value());
+			BOOST_REQUIRE(out.peers.size() == 1);
+			BOOST_REQUIRE(out.min_interval == 1800);
 		}
 
 		static void test_announce_all_caps_distinct_tracker_count()
@@ -1355,31 +1327,190 @@ class test_TrackerClient
 
 			const MultiAnnounceResult out = TrackerClient().announce_all(urls, req);
 
-			assert(out.results.size() == kMaxTrackersPerAnnounce); // capped: the rest of the list is ignored
-			assert(out.results[0].announce_url == url_ok);         // first-occurrence order preserved
+			BOOST_REQUIRE(out.results.size() == kMaxTrackersPerAnnounce); // capped: the rest of the list is ignored
+			BOOST_REQUIRE(out.results[0].announce_url == url_ok);         // first-occurrence order preserved
 
 			// The healthy tracker still contributes its peers/interval; the unresolvable ones carry errors.
-			assert(out.results[0].error == nullptr);
-			assert(out.results[0].response.has_value());
-			assert(out.peers.size() == 1);
-			assert(out.min_interval == 1800);
+			BOOST_REQUIRE(out.results[0].error == nullptr);
+			BOOST_REQUIRE(out.results[0].response.has_value());
+			BOOST_REQUIRE(out.peers.size() == 1);
+			BOOST_REQUIRE(out.min_interval == 1800);
 
 			for (std::size_t i = 1; i < out.results.size(); ++i)
 			{
-				assert(out.results[i].error != nullptr); // DNS failure, isolated per tracker
+				BOOST_REQUIRE(out.results[i].error != nullptr); // DNS failure, isolated per tracker
 			}
 		}
 };
 
 
-
-#ifndef FUZZER
-int main()
+BOOST_AUTO_TEST_CASE(test_percent_encode)
 {
-	test_TrackerClient test;
-	return 0;
+	test_TrackerClient::test_percent_encode();
 }
-#else
+
+BOOST_AUTO_TEST_CASE(test_percent_encode_unreserved_punctuation)
+{
+	test_TrackerClient::test_percent_encode_unreserved_punctuation();
+}
+
+BOOST_AUTO_TEST_CASE(test_build_announce_url)
+{
+	test_TrackerClient::test_build_announce_url();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_response_valid)
+{
+	test_TrackerClient::test_parse_response_valid();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_response_failure_reason)
+{
+	test_TrackerClient::test_parse_response_failure_reason();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_response_malformed_peers)
+{
+	test_TrackerClient::test_parse_response_malformed_peers();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_response_dict_list_peers)
+{
+	test_TrackerClient::test_parse_response_dict_list_peers();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_response_dict_list_peers_ip_validation)
+{
+	test_TrackerClient::test_parse_response_dict_list_peers_ip_validation();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_response_dict_list_peers_ipv4_mapped_normalization)
+{
+	test_TrackerClient::test_parse_response_dict_list_peers_ipv4_mapped_normalization();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_response_dict_list_peers_malformed)
+{
+	test_TrackerClient::test_parse_response_dict_list_peers_malformed();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_response_peers6_valid)
+{
+	test_TrackerClient::test_parse_response_peers6_valid();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_response_combined_peers_and_peers6)
+{
+	test_TrackerClient::test_parse_response_combined_peers_and_peers6();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_response_peers6_malformed)
+{
+	test_TrackerClient::test_parse_response_peers6_malformed();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_response_peer_limits)
+{
+	test_TrackerClient::test_parse_response_peer_limits();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_response_invalid)
+{
+	test_TrackerClient::test_parse_response_invalid();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_response_interval_bounds)
+{
+	test_TrackerClient::test_parse_response_interval_bounds();
+}
+
+BOOST_AUTO_TEST_CASE(test_announce_local_server)
+{
+	test_TrackerClient::test_announce_local_server();
+}
+
+BOOST_AUTO_TEST_CASE(test_announce_failure_reason)
+{
+	test_TrackerClient::test_announce_failure_reason();
+}
+
+BOOST_AUTO_TEST_CASE(test_announce_non_200)
+{
+	test_TrackerClient::test_announce_non_200();
+}
+
+BOOST_AUTO_TEST_CASE(test_async_announce_local_server)
+{
+	test_TrackerClient::test_async_announce_local_server();
+}
+
+BOOST_AUTO_TEST_CASE(test_async_announce_non_200)
+{
+	test_TrackerClient::test_async_announce_non_200();
+}
+
+BOOST_AUTO_TEST_CASE(test_async_announce_malformed_bencode)
+{
+	test_TrackerClient::test_async_announce_malformed_bencode();
+}
+
+BOOST_AUTO_TEST_CASE(test_async_announce_throwing_callback_success_path)
+{
+	test_TrackerClient::test_async_announce_throwing_callback_success_path();
+}
+
+BOOST_AUTO_TEST_CASE(test_async_announce_throwing_callback_failure_paths)
+{
+	test_TrackerClient::test_async_announce_throwing_callback_failure_paths();
+}
+
+BOOST_AUTO_TEST_CASE(test_sanitize_for_logging_escapes_control_bytes)
+{
+	test_TrackerClient::test_sanitize_for_logging_escapes_control_bytes();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_response_failure_reason_escaped)
+{
+	test_TrackerClient::test_parse_response_failure_reason_escaped();
+}
+
+BOOST_AUTO_TEST_CASE(test_announce_malicious_url_rejected)
+{
+	test_TrackerClient::test_announce_malicious_url_rejected();
+}
+
+BOOST_AUTO_TEST_CASE(test_announce_non200_url_sanitized)
+{
+	test_TrackerClient::test_announce_non200_url_sanitized();
+}
+
+BOOST_AUTO_TEST_CASE(test_announce_all_multi_tracker_success_and_dedup)
+{
+	test_TrackerClient::test_announce_all_multi_tracker_success_and_dedup();
+}
+
+BOOST_AUTO_TEST_CASE(test_announce_all_partial_failure_isolation)
+{
+	test_TrackerClient::test_announce_all_partial_failure_isolation();
+}
+
+BOOST_AUTO_TEST_CASE(test_announce_all_empty_url_list)
+{
+	test_TrackerClient::test_announce_all_empty_url_list();
+}
+
+BOOST_AUTO_TEST_CASE(test_announce_all_deduplicates_duplicate_urls)
+{
+	test_TrackerClient::test_announce_all_deduplicates_duplicate_urls();
+}
+
+BOOST_AUTO_TEST_CASE(test_announce_all_caps_distinct_tracker_count)
+{
+	test_TrackerClient::test_announce_all_caps_distinct_tracker_count();
+}
+#endif  // !FUZZER
+
+#ifdef FUZZER
 // fuzz_target.cc
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size)
 {
