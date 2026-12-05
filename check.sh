@@ -48,14 +48,44 @@ if find_files -name "*.cpp" -o -name "*.hpp" | xargs -0 -r grep -En "$FORBIDDEN_
     exit 1
 fi
 
+echo "=== Building with CMake ==="
+cmake -S . -B build
+cmake --build build -j
+
 echo "=== Check that all are OK ==="
-timeout 120s bash phase1/compile_run.sh
-if [[ $? -ne 0 ]]; then
-    echo "ERROR in phase1/compile_run.sh"
+# Run each binary from its source dir (exp_read_torrent needs a relative .torrent path).
+# A failure is reported and the script exits non-zero; set -e must not abort early.
+if ! timeout 120s bash -c "cd phase1 && ../build/bin/test_BencodeParser"; then
+    echo "ERROR in test_BencodeParser" >&2
+    exit 1
 fi
-timeout 120s bash phase2/compile_run.sh
-if [[ $? -ne 0 ]]; then
-    echo "ERROR in phase2/compile_run.sh"
+if ! timeout 120s bash -c "cd phase1 && ../build/bin/exp_sha_hash"; then
+    echo "ERROR in exp_sha_hash" >&2
+    exit 1
+fi
+if ! timeout 120s bash -c "cd phase1 && ../build/bin/exp_read_torrent"; then
+    echo "ERROR in exp_read_torrent" >&2
+    exit 1
+fi
+if ! timeout 120s bash -c "cd phase2 && ../build/bin/phase2"; then
+    echo "ERROR in phase2" >&2
+    exit 1
+fi
+if ! timeout 120s bash -c "cd phase2 && ../build/bin/test_HttpTransport"; then
+    echo "ERROR in test_HttpTransport" >&2
+    exit 1
+fi
+if ! timeout 120s bash -c "cd phase2 && ../build/bin/test_TrackerClient"; then
+    echo "ERROR in test_TrackerClient" >&2
+    exit 1
+fi
+if ! timeout 120s bash -c "cd phase2 && ../build/bin/exp_boost_asio"; then
+    echo "ERROR in exp_boost_asio" >&2
+    exit 1
+fi
+if ! timeout 120s bash -c "cd phase2 && ../build/bin/exp_announce"; then
+    echo "ERROR in exp_announce" >&2
+    exit 1
 fi
 
 echo "=== End of checks ==="

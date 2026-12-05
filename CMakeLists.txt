@@ -1,0 +1,110 @@
+# TorrentTop — single top-level build.
+# Replaces phase1/compile_run.sh and phase2/compile_run.sh (see cmake_transition.md).
+cmake_minimum_required(VERSION 3.28)
+
+project(TorrentTop CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# All binaries land in build/bin (names identical to the old .out files).
+# Run them from their phase dir: exp_read_torrent reads a relative .torrent path.
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+
+option(TORRENTTOP_ASAN "Build with -O0 -g3 -fsanitize=address,undefined (reproduces old compile_run.sh flags)" ON)
+option(TORRENTTOP_BUILD_FUZZERS "Build fuzz_bencode_parser (requires Clang; separate build dir recommended)" OFF)
+
+# Boost is used header-only through the imported target Boost::headers (official
+# Boost CMake package, config mode). Opt in explicitly where CMP0167 exists so the
+# FindBoost removal does not produce a dev warning.
+if(POLICY CMP0167)
+    cmake_policy(SET CMP0167 NEW)
+endif()
+find_package(Boost REQUIRED)
+
+# Fallback for CMake versions whose find module lacks the Boost::headers target:
+# expose the system include dir instead (cmake_transition.md, decision 3).
+if(TARGET Boost::headers)
+    set(TORRENTTOP_BOOST_TARGET Boost::headers)
+else()
+    add_library(TorrentTop_BoostHeaders INTERFACE)
+    target_include_directories(TorrentTop_BoostHeaders SYSTEM INTERFACE ${Boost_INCLUDE_DIRS})
+    set(TORRENTTOP_BOOST_TARGET TorrentTop_BoostHeaders)
+endif()
+
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    message(FATAL_ERROR "TorrentTop requires GCC or Clang (got ${CMAKE_CXX_COMPILER_ID})")
+endif()
+
+# Exact warning set from the old compile_run.sh scripts.
+set(TORRENTTOP_WARNING_FLAGS -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror)
+
+if(TORRENTTOP_ASAN)
+    # Reproduce the old scripts byte-for-byte: no build-type flags, exact set below.
+    set(CMAKE_BUILD_TYPE "" CACHE STRING "Build type (ignored when TORRENTTOP_ASAN=ON)" FORCE)
+    set(TORRENTTOP_SANITIZER_FLAGS -O0 -g3 -fsanitize=address,undefined -fno-omit-frame-pointer)
+else()
+    if(NOT CMAKE_BUILD_TYPE OR CMAKE_BUILD_TYPE STREQUAL "")
+        set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
+    endif()
+endif()
+
+# The 8 regular executables — target names must stay identical to the old binaries.
+add_executable(test_BencodeParser phase1/test_BencodeParser.cpp)
+add_executable(exp_sha_hash phase1/exp_sha_hash.cpp)
+add_executable(exp_read_torrent phase1/exp_read_torrent.cpp)
+add_executable(phase2 phase2/phase2.cpp)
+add_executable(test_HttpTransport phase2/test_HttpTransport.cpp)
+add_executable(test_TrackerClient phase2/test_TrackerClient.cpp)
+add_executable(exp_boost_asio phase2/exp_boost_asio.cpp)
+add_executable(exp_announce phase2/exp_announce.cpp)
+
+set(TORRENTTOP_TARGETS
+    test_BencodeParser
+    exp_sha_hash
+    exp_read_torrent
+    phase2
+    test_HttpTransport
+    test_TrackerClient
+    exp_boost_asio
+    exp_announce
+)
+
+foreach(t IN LISTS TORRENTTOP_TARGETS)
+    target_compile_options(${t} PRIVATE ${TORRENTTOP_WARNING_FLAGS})
+    if(TORRENTTOP_ASAN)
+        # Sanitizers must be passed at link time as well: the old scripts handed the
+        # same flag string to g++ for compile+link in a single step.
+        target_compile_options(${t} PRIVATE ${TORRENTTOP_SANITIZER_FLAGS})
+        target_link_options(${t} PRIVATE ${TORRENTTOP_SANITIZER_FLAGS})
+    endif()
+    target_link_libraries(${t} PRIVATE ${TORRENTTOP_BOOST_TARGET})
+endforeach()
+
+# ctest: only the 3 test_* executables. exp_announce hits live network and stays out.
+enable_testing()
+add_test(NAME test_BencodeParser COMMAND test_BencodeParser)
+set_tests_properties(test_BencodeParser PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase1)
+add_test(NAME test_HttpTransport COMMAND test_HttpTransport)
+set_tests_properties(test_HttpTransport PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase2)
+add_test(NAME test_TrackerClient COMMAND test_TrackerClient)
+set_tests_properties(test_TrackerClient PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase2)
+
+# libFuzzer target: separate sanitizer set, must NOT inherit the ASan/UBSan flags above.
+if(TORRENTTOP_BUILD_FUZZERS)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang|AppleClang")
+        message(FATAL_ERROR "TORRENTTOP_BUILD_FUZZERS requires Clang or AppleClang (got ${CMAKE_CXX_COMPILER_ID})")
+    endif()
+    add_executable(fuzz_bencode_parser phase1/test_BencodeParser.cpp)
+    target_compile_options(fuzz_bencode_parser PRIVATE
+        -DFUZZER=1
+        -Wall -Wextra -Wpedantic
+        -O3 -g
+        -fsanitize=fuzzer,address,signed-integer-overflow
+    )
+    # libFuzzer must be linked with the same sanitizer set.
+    target_link_options(fuzz_bencode_parser PRIVATE -fsanitize=fuzzer,address,signed-integer-overflow)
+    target_link_libraries(fuzz_bencode_parser PRIVATE ${TORRENTTOP_BOOST_TARGET})
+endif()

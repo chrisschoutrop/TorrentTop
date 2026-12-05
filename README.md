@@ -26,7 +26,7 @@ Ideas:
 ## Intermezzo
 - ✅ Check for security problems
 - Move tests to Boost test
-- Move from .sh files to CMake
+- ✅ Move from .sh files to CMake
 
 ## Phase 3 (Networking 2)
 - TCP connections with single peer
@@ -43,3 +43,14 @@ Ideas:
 ## Phase 5 (Interface)
 - TUI Layout design
 - Render loop
+
+# 🔨 Build 🔨
+Requires GCC or Clang, CMake ≥ 3.28 and Boost headers (header-only usage).
+
+```sh
+cmake -S . -B build
+cmake --build build -j
+ctest --test-dir build   # runs the 3 test_* executables from their phase dirs
+```
+
+Binaries land in `build/bin`; run them from their phase dir (`exp_read_torrent` reads a relative `.torrent` path). The full gate is `bash check.sh`. Fuzzing: `bash phase1/fuzzer_run.sh` (Clang, libFuzzer; extra args like `-max_total_time=30` are passed through).
