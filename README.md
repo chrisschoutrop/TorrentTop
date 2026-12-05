@@ -24,7 +24,7 @@ Ideas:
 - ✅ Peer list parser
 
 ## Intermezzo
-- Check for security problems
+- ✅ Check for security problems
 - Move tests to Boost test
 - Move from .sh files to CMake
 
