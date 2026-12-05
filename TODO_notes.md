@@ -1,6 +1,6 @@
 # TODO Notes
 
-### 🕒 Checking for security problems
+### ✅ Checking for security problems
 
 Checking everything in phase 2 is too much for a single prompt. Qwen can't handle that, so we break it down into steps.
 
@@ -107,53 +107,28 @@ Lijst van op te lossen issues:
 - [ ] "L7. Async session thread-safety is undocumented"
 </prompt>
 
-🕒<prompt>
-Update the tests (files starting with test_) and experiments (files starting with exp_) such that there is only terminal output on failure. Work on ONLY one test or experiment at a time. After modifying one test or experiment, verify that everything is correct by running check.sh. After all test and experiments are correct and updated, make a git commit compactly describing this task,  DO NOT GIT PUSH.
-Tests to check for output and update:
-- [ ] ./phase1/test_BencodeParser.cpp
-- [ ] ./phase2/test_TrackerClient.cpp
-- [ ] ./phase2/test_HttpTransport.cpp
-Experiments to check for output and update:
-- [ ] ./phase1/exp_read_torrent.cpp
-- [ ] ./phase1/exp_sha_hash.cpp
-- [ ] ./phase2/exp_announce.cpp
-- [ ] ./phase2/exp_boost_asio.cpp
+### ✅ Move to CMake
+
+✅<prompt>
+The next task here is to move everything to CMake. Write up a plan with concrete steps to do this, save it as cmake_transition.md. Do not write code yet, only a very concrete plan that can be followed by an AI Agent later.
 </prompt>
 
-🕒<prompt>
-Can you critically review everything in phase2 for me? Assume that inputs can be malicious, since this is a BitTorrent program and there is a high risk of malicious input files or peers. Write the potential security problems in markdown to security_problems_phase2.md.
+✅<prompt>
+Execute the plan in cmake_transition.md.
 </prompt>
 
-🕒<prompt>
-Can you critically review everything in phase1 for me? Assume that inputs can be malicious, since this is a BitTorrent program and there is a high risk of malicious input files or peers. Write the potential security problems in markdown to security_problems_phase1.md.
+### ✅ Move to Boost test
+
+✅<prompt>
+The next task here is to move the current unit tests to Boost Test. Write up a plan with concrete steps to do this, save it as boost_test.md. Do not write code yet, only a very concrete plan that can be followed by an AI Agent later.
 </prompt>
 
-🕒<prompt>
-Can you fix the security problems mentioned in security_problems_phase2.md? Make sure that check.sh and all compile_run.sh still pass. 
+✅<prompt>
+Execute the plan in boost_test.md.
 </prompt>
 
-🕒<prompt>
-Can you fix the security problems mentioned in security_problems_phase1.md? Make sure that check.sh and all compile_run.sh still pass. 
-</prompt>
+### ✅ Preparing for phase 3
 
-🕒<prompt>
-Can you critically review everything in this project for me? Assume that inputs can be malicious, since this is a BitTorrent program and there is a high risk of malicious input files or peers. Write the potential security problems in markdown to security_problems_phase1.md.
-</prompt>
-
-🕒<prompt>
-Can you check that all security problems from security_problems_*.md are fixed?
-</prompt>
-
-🕒<prompt>
-Can you check that all unit tests are up to date? Make sure that check.sh and all compile_run.sh still pass.
-</prompt>
-
-### 🕒 Move to CMake
-
-🕒<prompt>
-</prompt>
-
-### 🕒 Move to Boost test
-
-🕒<prompt>
+✅<prompt>
+Can you review everything in this project, to make sure everything is ready for phase 3 from README.md to begin? Write the work that still has to be done to prepare for phase 3 in 20261205_review.md in a way that an AI Agent can easily use it.
 </prompt>
