@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that all #hex error codes are unique and all thrown string literals have one."""
+"""Check that all #hex error codes are unique and all exception message string literals have one."""
 
 from collections import defaultdict
 from pathlib import Path
@@ -28,6 +28,14 @@ ERROR_CODE_RE = re.compile(r"^#([0-9a-fA-F]{6})\b")
 #   throw CustomException("...");
 THROW_LITERAL_RE = re.compile(r'\bthrow\s+[\w:]+\s*\(\s*"((?:\\.|[^"\\])*)"')
 
+# Matches exception-construction sites that are not direct throws, e.g.:
+#   std::make_exception_ptr(std::runtime_error("..."))
+#   std::invalid_argument("...")  (passed to a callback / stored as an exception_ptr)
+EXCEPTION_CONSTRUCTION_RE = re.compile(
+    r'\b(?:std\s*:\s*)?(?:make_exception_ptr\s*\(\s*(?:std\s*:\s*)?)?'
+    r'(?:runtime_error|logic_error|invalid_argument|out_of_range|overflow_error)'
+    r'\s*\(\s*"((?:\\.|[^"\\])*)"')
+
 
 def iter_source_files(root: Path):
   for path in root.rglob("*"):
@@ -50,7 +58,7 @@ def main() -> int:
 
   # Maps lowercase hex code -> list of (filepath, line_num, full_message)
   occurrences: dict[str, list[tuple[Path, int, str]]] = defaultdict(list)
-  # List of (filepath, line_num, full_message) for throw statements missing a valid code
+  # List of (filepath, line_num, full_message) for exception message literals missing a valid code
   missing_codes: list[tuple[Path, int, str]] = []
 
   for filepath in sorted(iter_source_files(root)):
@@ -64,11 +72,15 @@ def main() -> int:
           code = code_match.group(1).lower()
           occurrences[code].append((filepath, line_num, literal))
 
-      # 2. Check that throw statements with string literals start with a valid #<hex>
-      for throw_match in THROW_LITERAL_RE.finditer(line):
-        literal = throw_match.group(1)
-        if not ERROR_CODE_RE.match(literal):
-          missing_codes.append((filepath, line_num, literal))
+      # 2. Check that exception message string literals start with a valid #<hex>.
+      #    Covers direct throws (THROW_LITERAL_RE) and non-throw construction sites
+      #    such as std::make_exception_ptr(std::runtime_error("...")) or bare
+      #    std::<exception_type>("...") expressions (EXCEPTION_CONSTRUCTION_RE).
+      for pattern in (THROW_LITERAL_RE, EXCEPTION_CONSTRUCTION_RE):
+        for match in pattern.finditer(line):
+          literal = match.group(1)
+          if not ERROR_CODE_RE.match(literal):
+            missing_codes.append((filepath, line_num, literal))
 
   used_codes = set(occurrences.keys())
   duplicates = {
@@ -97,8 +109,8 @@ def main() -> int:
   if missing_codes:
     has_errors = True
     print(
-        f"ERROR: Found {len(missing_codes)} throw statement(s) missing a valid"
-        " #hex prefix:\n",
+        f"ERROR: Found {len(missing_codes)} exception message literal(s)"
+        " missing a valid #hex prefix:\n",
         file=sys.stderr,
     )
     for filepath, line_num, message in missing_codes:

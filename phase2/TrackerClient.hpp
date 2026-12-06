@@ -581,7 +581,7 @@ class TrackerClient
 				if (http_resp.status_code != 200)
 				{
 					// M3: announce_url comes from the .torrent; escape control bytes before embedding it in the message.
-					invoke_on_complete(std::move(on_complete), std::make_exception_ptr(std::runtime_error("tracker returned HTTP " + std::to_string(http_resp.status_code) + " for " + sanitize_for_logging(url))), AnnounceResponse{});
+					invoke_on_complete(std::move(on_complete), std::make_exception_ptr(std::runtime_error("#e3f1a2: tracker returned HTTP " + std::to_string(http_resp.status_code) + " for " + sanitize_for_logging(url))), AnnounceResponse{});
 					return;
 				}
 
