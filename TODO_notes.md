@@ -132,3 +132,7 @@ Execute the plan in boost_test.md.
 ✅<prompt>
 Can you review everything in this project, to make sure everything is ready for phase 3 from README.md to begin? Write the work that still has to be done to prepare for phase 3 in 20261205_review.md in a way that an AI Agent can easily use it.
 </prompt>
+
+✅<prompt>
+Execute the tasks in 20261205_review.md, make a todo list, then work on these tasks one by one.
+</prompt>
