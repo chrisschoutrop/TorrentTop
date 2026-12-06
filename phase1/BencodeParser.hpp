@@ -365,6 +365,11 @@ class Parser
 			// Spec checks that do parse with from_chars()
 			if(length > 1)
 			{
+				if(start_ptr[0] == '+')
+				{
+					throw std::invalid_argument("#3a9c47: leading + in integer");
+				}
+
 				if(start_ptr[0] == '-' && start_ptr[1] == '-')
 				{
 					throw std::runtime_error("#148aea: double - in integer");

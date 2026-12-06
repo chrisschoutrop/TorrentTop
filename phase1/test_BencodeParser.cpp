@@ -284,6 +284,7 @@ class test_Parser
 			{
 				"i42",
 				"ie",
+				"i+5e",
 				"i+42e",
 				"i1.5e",
 				"i--1e",
