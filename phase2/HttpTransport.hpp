@@ -24,6 +24,8 @@ Usage:
     auto resp2 = http.get("http://example.com/path?query=1");
 */
 
+#include "Logging.hpp"
+
 #include <boost/asio.hpp>
 
 #include <algorithm>
@@ -71,41 +73,6 @@ std::string trim(const std::string& s)
 
 	const auto e = s.find_last_not_of(" \t\r\n");
 	return s.substr(b, e - b + 1);
-}
-
-// Escapes control characters in text before it is embedded in exceptions or logs, so that
-// malicious remote strings cannot forge log lines or inject terminal escapes.
-std::string sanitize_for_logging(const std::string& s)
-{
-	std::string out;
-	out.reserve(s.size());
-
-	for (const char ch : s)
-	{
-		const unsigned char c = static_cast<unsigned char>(ch);
-
-		if (c == '\r')
-		{
-			out += "\\r";
-		}
-		else if (c == '\n')
-		{
-			out += "\\n";
-		}
-		else if (c < 0x20 || c == 0x7F)
-		{
-			static constexpr char kHex[] = "0123456789ABCDEF";
-			out += "\\x";
-			out += kHex[c >> 4];
-			out += kHex[c & 0xF];
-		}
-		else
-		{
-			out += ch;
-		}
-	}
-
-	return out;
 }
 
 // Returns the expected body size if a Content-Length header is present in the head, else nullopt (read until EOF).

@@ -1065,10 +1065,10 @@ class test_TrackerClient
 			    "\r\n\x1b[31mhello\x7f" -> "\\r\\n\\x1B[31mhello\\x7F"  (literal backslash sequences)
 			    "abc 123"              -> "abc 123"                    (unchanged)
 			*/
-			const std::string escaped = TrackerClient::sanitize_for_logging("\r\n\x1b[31mhello\x7f");
+			const std::string escaped = sanitize_for_logging("\r\n\x1b[31mhello\x7f");
 			BOOST_REQUIRE(escaped == "\\r\\n\\x1B[31mhello\\x7F");
 
-			const std::string plain = TrackerClient::sanitize_for_logging("abc 123");
+			const std::string plain = sanitize_for_logging("abc 123");
 			BOOST_REQUIRE(plain == "abc 123");
 		}
 
