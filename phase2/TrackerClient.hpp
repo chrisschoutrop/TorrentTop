@@ -305,14 +305,7 @@ class TrackerClient
 		{
 			const Bytes input = to_bytes(body);
 			Parser parser(input);
-			BencodeValue value = parser.parse();
-
-			// BencodeValue.raw spans exactly the bytes consumed by the top-level value (which starts at offset 0):
-			// if it does not cover the whole input, trailing unparsed bytes remain -> reject.
-			if (value.raw.size() != input.size())
-			{
-				throw std::invalid_argument("#dd3de5: malformed tracker response: " + std::to_string(input.size() - value.raw.size()) + " trailing byte(s) after top-level value");
-			}
+			BencodeValue value = parser.parse(); // rejects trailing bytes after the top-level value (#48a337)
 
 			if (!value.is_dict())
 			{

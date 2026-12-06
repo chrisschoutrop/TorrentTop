@@ -660,7 +660,7 @@ class test_TrackerClient
 
 			BOOST_REQUIRE(exceptionThrown);
 
-			// Valid bencode followed by trailing bytes -> the whole body must be consumed, reject.
+			// Valid bencode followed by trailing bytes -> Parser::parse() rejects them (#48a337).
 			exceptionThrown = false;
 
 			try
