@@ -83,9 +83,14 @@ if ! timeout 120s bash -c "cd phase2 && ../build/bin/exp_boost_asio"; then
     echo "ERROR in exp_boost_asio" >&2
     exit 1
 fi
-if ! timeout 120s bash -c "cd phase2 && ../build/bin/exp_announce"; then
-    echo "ERROR in exp_announce" >&2
-    exit 1
+# exp_announce hits a live tracker (opentracker.i2p.rocks); keep the default gate hermetic.
+if [ "${TORRENTTOP_LIVE_NETWORK:-0}" = "1" ]; then
+    if ! timeout 120s bash -c "cd phase2 && ../build/bin/exp_announce"; then
+        echo "ERROR in exp_announce" >&2
+        exit 1
+    fi
+else
+    echo "SKIP: exp_announce (live network); set TORRENTTOP_LIVE_NETWORK=1 to run it."
 fi
 
 echo "=== End of checks ==="
