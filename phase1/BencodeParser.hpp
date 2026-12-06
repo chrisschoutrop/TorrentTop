@@ -29,6 +29,8 @@ struct BencodeValue
 	using VariantType = std::variant<std::monostate, Integer, Bytes, List, Dict>;
 	VariantType data;
 
+	// Lifetime contract: `raw` is a non-owning view into the input buffer passed to Parser.
+	// It is valid only while that buffer outlives this BencodeValue; copying the value does not extend its lifetime.
 	std::span<const std::byte> raw{};
 
 	/*
