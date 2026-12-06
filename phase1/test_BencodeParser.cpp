@@ -453,7 +453,7 @@ class test_Parser
 			*/
 			const int64_t max_elements = Parser::m_max_elements;
 
-			// 1) At the cap boundary (max elements as children): must throw (std::runtime_error from parse_value()).
+			// 1) At the cap boundary (max elements as children): must throw (std::invalid_argument from parse_value()).
 			bool exceptionThrown = false;
 			bool unexpectedSuccess = false;
 

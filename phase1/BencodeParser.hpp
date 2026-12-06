@@ -169,7 +169,7 @@ class Parser
 			{
 				if (++depth > m_max_recursion_depth)
 				{
-					throw std::runtime_error("#9d10dd: max recursion depth reached in parse_value()");
+					throw std::invalid_argument("#9d10dd: max recursion depth reached in parse_value()");
 				}
 			}
 			~DepthGuard()
@@ -209,7 +209,7 @@ class Parser
 			// unbounded heap growth (~30x+ amplification from lists of tiny values).
 			if (++m_element_count > m_max_elements)
 			{
-				throw std::runtime_error("#b7c4e2: bencode element limit exceeded (max " + std::to_string(m_max_elements) + " elements)");
+				throw std::invalid_argument("#b7c4e2: bencode element limit exceeded (max " + std::to_string(m_max_elements) + " elements)");
 			}
 
 			DepthGuard guard(m_recursion_depth);
@@ -361,7 +361,7 @@ class Parser
 
 			if(ec != std::errc() || ptr != end_ptr)
 			{
-				throw std::runtime_error("#7defba: from_chars failed");
+				throw std::invalid_argument("#7defba: from_chars failed");
 			}
 
 			// Spec checks that do parse with from_chars()
@@ -374,17 +374,17 @@ class Parser
 
 				if(start_ptr[0] == '-' && start_ptr[1] == '-')
 				{
-					throw std::runtime_error("#148aea: double - in integer");
+					throw std::invalid_argument("#148aea: double - in integer");
 				}
 
 				if(start_ptr[0] == '-' && start_ptr[1] == '0')
 				{
-					throw std::runtime_error("#7b3402: -0 in integer");
+					throw std::invalid_argument("#7b3402: -0 in integer");
 				}
 
 				if(start_ptr[0] == '0')
 				{
-					throw std::runtime_error("#6721cd: leading 0 in integer");
+					throw std::invalid_argument("#6721cd: leading 0 in integer");
 				}
 			}
 
