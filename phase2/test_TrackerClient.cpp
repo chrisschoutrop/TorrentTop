@@ -466,6 +466,71 @@ class test_TrackerClient
 			BOOST_REQUIRE(exceptionThrown);
 		}
 
+		static void test_parse_response_port_zero_rejected()
+		{
+			/*
+			    Port 0 is not connectable; a tracker returning it would poison the peer list with an unusable entry.
+			    parse_response() must reject port 0 in all three peer forms:
+			    - compact "peers" (4-byte IPv4 + 2-byte big-endian port, port bytes 0x00 0x00)
+			    - list-form "peers" ("port" integer 0)
+			    - compact "peers6" (16-byte IPv6 + 2-byte big-endian port, port bytes 0x00 0x00)
+			*/
+			bool exceptionThrown = false;
+
+			try
+			{
+				std::string body = "d5:peers6:";
+				const char peer_bytes[] = {'\x01', '\x02', '\x03', '\x04', '\x00', '\x00'}; // 1.2.3.4 + port 0 (big-endian)
+				body.append(peer_bytes, sizeof(peer_bytes));
+				body += "e";
+
+				const AnnounceResponse resp = TrackerClient::parse_response(body);
+				BOOST_FAIL("#9c4e17: compact peers entry with port 0 was not rejected");
+			}
+			catch (const std::invalid_argument& e)
+			{
+				exceptionThrown = true;
+			}
+
+			BOOST_REQUIRE(exceptionThrown);
+
+			exceptionThrown = false;
+
+			try
+			{
+				const AnnounceResponse resp = TrackerClient::parse_response("d5:peersld2:ip11:192.168.1.14:porti0eeee");
+				BOOST_FAIL("#2b8f63: list-form peers entry with port 0 was not rejected");
+			}
+			catch (const std::invalid_argument& e)
+			{
+				exceptionThrown = true;
+			}
+
+			BOOST_REQUIRE(exceptionThrown);
+
+			exceptionThrown = false;
+
+			try
+			{
+				std::string body = "d6:peers618:";
+				const char peers6_bytes[] = {'\x20', '\x01', static_cast<char>(0x0D), static_cast<char>(0xB8),
+				                             '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', '\x00', static_cast<char>(0x01),
+				                             '\x00', '\x00'
+				                            }; // 2001:db8::1 + port 0
+				body.append(peers6_bytes, sizeof(peers6_bytes));
+				body += "e";
+
+				const AnnounceResponse resp = TrackerClient::parse_response(body);
+				BOOST_FAIL("#e5a0d4: peers6 entry with port 0 was not rejected");
+			}
+			catch (const std::invalid_argument& e)
+			{
+				exceptionThrown = true;
+			}
+
+			BOOST_REQUIRE(exceptionThrown);
+		}
+
 		static void test_parse_response_peer_limits()
 		{
 			/*
@@ -1407,6 +1472,11 @@ BOOST_AUTO_TEST_CASE(test_parse_response_combined_peers_and_peers6)
 BOOST_AUTO_TEST_CASE(test_parse_response_peers6_malformed)
 {
 	test_TrackerClient::test_parse_response_peers6_malformed();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_response_port_zero_rejected)
+{
+	test_TrackerClient::test_parse_response_port_zero_rejected();
 }
 
 BOOST_AUTO_TEST_CASE(test_parse_response_peer_limits)

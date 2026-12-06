@@ -328,8 +328,8 @@ class TrackerClient
 		    - "peers" (optional): compact byte string (length must be a multiple of 6, each group of 6 bytes is
 		      4-byte big-endian IPv4 + 2-byte big-endian port) or a list of dictionaries with required
 		      "ip" (byte string holding a real IP literal; empty values, hostnames and other non-IP blobs are
-		      rejected, IPv4-mapped forms are normalized to dotted-quad) and "port" (integer in [0, 65535]);
-		      "peer id" is ignored
+		      rejected, IPv4-mapped forms are normalized to dotted-quad) and "port" (integer in [1, 65535];
+		      port 0 is not connectable and is rejected at parse time); "peer id" is ignored
 		    - "peers6" (optional, BEP-7): compact byte string, length must be a multiple of 18; each group
 		      of 18 bytes is a 16-byte IPv6 address + 2-byte big-endian port (address formatted canonically)
 
@@ -423,6 +423,11 @@ class TrackerClient
 						const auto d = static_cast<unsigned int>(raw[i + 3]);
 						const uint16_t port = static_cast<uint16_t>((static_cast<unsigned int>(raw[i + 4]) << 8) | static_cast<unsigned int>(raw[i + 5]));
 
+						if (port == 0)
+						{
+							throw std::invalid_argument("#b2e7a9: malformed tracker response: peer has port 0, which is not connectable");
+						}
+
 						resp.peers.push_back(Peer{std::to_string(a) + "." + std::to_string(b) + "." + std::to_string(c) + "." + std::to_string(d), port});
 					}
 				}
@@ -467,6 +472,11 @@ class TrackerClient
 						if (port < 0 || port > 65535)
 						{
 							throw std::invalid_argument("#ff6184: malformed tracker response: \"peers\" list element has out-of-range port " + std::to_string(port));
+						}
+
+						if (port == 0)
+						{
+							throw std::invalid_argument("#7581b7: malformed tracker response: peer has port 0, which is not connectable");
 						}
 
 						const std::string ip_str = std::string(reinterpret_cast<const char*>(raw_ip.data()), raw_ip.size());
@@ -522,6 +532,11 @@ class TrackerClient
 					}
 
 					const uint16_t port = static_cast<uint16_t>((static_cast<unsigned int>(raw[i + 16]) << 8) | static_cast<unsigned int>(raw[i + 17]));
+
+					if (port == 0)
+					{
+						throw std::invalid_argument("#780674: malformed tracker response: peer has port 0, which is not connectable");
+					}
 
 					resp.peers.push_back(Peer{boost::asio::ip::make_address_v6(addr).to_string(), port});
 				}
