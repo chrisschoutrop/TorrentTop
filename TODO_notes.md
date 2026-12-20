@@ -136,3 +136,86 @@ Can you review everything in this project, to make sure everything is ready for 
 ✅<prompt>
 Execute the tasks in 20261205_review.md, make a todo list, then work on these tasks one by one.
 </prompt>
+
+
+### ✅ Phase 3
+✅<promptToGemini>
+Can you write me a prompt so that a local model can get to work on implementing step 1 from this plan properly?
+</promptToGemini>
+
+✅<prompt>
+You are implementing **Step 1 of Phase 3** (`phase3/TorrentInfo.hpp` and `phase3/test_TorrentInfo.cpp`).
+
+### First, inspect these existing files (read-only unless noted)
+- `phase1/BencodeParser.hpp` (to use `BencodeValue` and its documented `raw` span)
+- `phase1/exp_read_torrent.cpp` (lines ~12+: follow its exact `boost::hash2` `sha1_160` usage)
+- `CMakeLists.txt` (around line 54–64: see `TORRENTTOP_TARGETS`, `Boost::unit_test_framework`, and `WORKING_DIRECTORY`)
+- `check.sh` (see formatting, forbidden-function regex, and how tests are run from their phase dir)
+
+### Strict boundaries
+- Create ONLY `phase3/TorrentInfo.hpp` and `phase3/test_TorrentInfo.cpp`.
+- Make ONLY additive edits to `CMakeLists.txt` and `check.sh`.
+- Do NOT modify any `phase1/` or `phase2/` source files or `README.md`.
+- Do NOT start Step 2.
+
+### 1. Create `phase3/TorrentInfo.hpp` (header-only)
+Implement the following:
+- `struct TorrentInfo`:
+  - `std::array<std::byte, 20> info_hash{};`
+  - `uint64_t piece_length = 0;`
+  - `std::vector<std::byte> pieces;`
+  - `uint64_t total_size = 0;`
+  - `std::string name;`
+  - Helper methods:
+    - `size_t piece_count() const` (or matching return type; be careful with `-Wconversion`)
+    - `uint64_t piece_size(uint64_t index) const` (last piece may be shorter)
+    - `std::array<std::byte, 20> piece_hash(size_t index) const`
+- `inline std::array<std::byte, 20> compute_info_hash(std::span<const std::byte> info_dict_bytes)`:
+  - Compute SHA-1 using `boost::hash2` (`sha1_160`), matching `phase1/exp_read_torrent.cpp`.
+- `inline TorrentInfo parse_torrent(const std::vector<std::byte>& torrent_bytes)`:
+  - Parse with `phase1/BencodeParser.hpp`.
+  - Require the top-level value to be a dict containing an `info` dict (do NOT require `announce`).
+  - Hash the `info` dict's **raw bytes** (using `BencodeValue`'s documented `raw` span, valid while `torrent_bytes` is alive) into `info_hash`.
+  - Read `piece length` (int, must be `> 0`).
+  - Read `pieces` (bytes, non-empty, `length % 20 == 0`).
+  - Read `name` (optional; default empty string).
+  - Compute `total_size` from either `length` (single-file) or the sum of `files[*].length` (multi-file). Support both.
+  - **Consistency check:** require `pieces.size() / 20 == ceil(total_size / piece_length)` exactly.
+  - Every missing/invalid field or consistency failure must throw `std::invalid_argument` with a **fresh, unique** `#<6-hex>` error code (no collisions across the repo).
+
+### 2. Create `phase3/test_TorrentInfo.cpp` (Boost.Test, `BOOST_TEST_MODULE`)
+Write tests covering:
+- **Arch torrent** loaded via relative path `../phase1/archlinux-2026.10.01-x86_64.iso.torrent`:
+  - `info_hash` == `9b521219bc48550140a666f74a29048ed78e933b`
+  - `piece_length` == `524288`
+  - `total_size` == `5368709120`
+  - `piece_count()` == `10240`
+- **Synthetic single-file torrent** (hand-crafted bencode string literal) with known values.
+- **Synthetic multi-file torrent** verifying `total_size` equals the sum of file lengths.
+- **Malformed inputs**, each asserting `std::invalid_argument` AND its specific `#<6-hex>` code in `what()`:
+  - missing `pieces`
+  - `pieces` length not a multiple of 20
+  - zero `piece length`
+  - neither `length` nor `files`
+  - piece-count mismatch (e.g., `total_size` 1000, `piece length` 512, only 1 hash instead of 2)
+
+### 3. Wire into build
+- `CMakeLists.txt`: add `test_TorrentInfo` to `TORRENTTOP_TARGETS`, link `Boost::unit_test_framework`, and add a `ctest` entry with `WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase3`.
+- `check.sh`: append the matching run block (`cd phase3 && ../build/bin/test_TorrentInfo` under `timeout 120s`, matching the existing phase 1/2 blocks).
+
+### Constraints & gotchas
+- Compiled with `-std=c++23 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror` and ASan+UBSan enabled by default. Use explicit casts at all `size_t`/`uint64_t`/`int64_t` boundaries.
+- Forbidden functions in `check.sh` include raw `new(`, `delete(`, `sscanf`, etc. Use standard containers/helpers only.
+- Run `python3 check_hex_codes.py` right after writing the header to verify zero `#<6-hex>` collisions.
+- `astyle` (allman/tabs) runs inside `check.sh` and reformats in place—run `bash check.sh` before committing.
+
+### Verification & commit
+Run these commands and fix any errors until all pass:
+1. `python3 check_hex_codes.py`
+2. `cmake -S . -B build && cmake --build build -j`
+3. `ctest --test-dir build` (expect 4/4 pass)
+4. `bash check.sh` (must pass end-to-end)
+
+Then commit ONLY (do NOT push):
+`git add -A && git commit -m "Phase 3 step 1: TorrentInfo parser"`
+</prompt>
