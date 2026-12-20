@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -217,9 +218,9 @@ inline TorrentInfo parse_torrent(const std::vector<std::byte>& torrent_bytes)
 	{
 		const Integer* single_length = length_it->second.as_int();
 
-		if (single_length == nullptr || *single_length < 0)
+		if (single_length == nullptr || *single_length <= 0)
 		{
-			throw std::invalid_argument("#e5b6c7: \"length\" must be a non-negative integer");
+			throw std::invalid_argument("#e5b6c7: \"length\" must be a positive integer");
 		}
 
 		total_size = static_cast<uint64_t>(*single_length);
@@ -257,14 +258,21 @@ inline TorrentInfo parse_torrent(const std::vector<std::byte>& torrent_bytes)
 				throw std::invalid_argument("#ce3f4a: \"files\" entry has missing or non-positive \"length\"");
 			}
 
-			total_size += static_cast<uint64_t>(*entry_length);
+			const uint64_t entry_len = static_cast<uint64_t>(*entry_length);
+
+			if (entry_len > std::numeric_limits<uint64_t>::max() - total_size)
+			{
+				throw std::invalid_argument("#e4f5a6: multi-file total size overflows uint64_t");
+			}
+
+			total_size += entry_len;
 		}
 	}
 
 	result.total_size = total_size;
 
 	// Consistency: the number of stored hashes must be exactly ceil(total_size / piece_length).
-	const uint64_t expected_pieces = (total_size + result.piece_length - 1) / result.piece_length;
+	const uint64_t expected_pieces = (total_size == 0) ? 0 : 1 + (total_size - 1) / result.piece_length;
 
 	if (static_cast<uint64_t>(result.piece_count()) != expected_pieces)
 	{

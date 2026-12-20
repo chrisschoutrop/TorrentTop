@@ -82,6 +82,12 @@ class test_TorrentInfo
 
 			inputFile.seekg(0, std::ios_base::end);
 			const auto length = inputFile.tellg();
+
+			if (length < 0)
+			{
+				return {};
+			}
+
 			inputFile.seekg(0, std::ios_base::beg);
 
 			std::vector<std::byte> buffer(static_cast<size_t>(length));
