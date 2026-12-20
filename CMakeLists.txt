@@ -61,6 +61,7 @@ add_executable(test_TrackerClient phase2/test_TrackerClient.cpp)
 add_executable(exp_boost_asio phase2/exp_boost_asio.cpp)
 add_executable(exp_announce phase2/exp_announce.cpp)
 add_executable(test_TorrentInfo phase3/test_TorrentInfo.cpp)
+add_executable(test_PeerProtocol phase3/test_PeerProtocol.cpp)
 
 set(TORRENTTOP_TARGETS
     test_BencodeParser
@@ -72,6 +73,7 @@ set(TORRENTTOP_TARGETS
     exp_boost_asio
     exp_announce
     test_TorrentInfo
+    test_PeerProtocol
 )
 
 foreach(t IN LISTS TORRENTTOP_TARGETS)
@@ -91,6 +93,7 @@ target_link_libraries(test_BencodeParser PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_HttpTransport PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_TrackerClient PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_TorrentInfo PRIVATE Boost::unit_test_framework)
+target_link_libraries(test_PeerProtocol PRIVATE Boost::unit_test_framework)
 
 # ctest: only the test_* executables. exp_announce hits live network and stays out.
 enable_testing()
@@ -102,6 +105,8 @@ add_test(NAME test_TrackerClient COMMAND test_TrackerClient)
 set_tests_properties(test_TrackerClient PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase2)
 add_test(NAME test_TorrentInfo COMMAND test_TorrentInfo)
 set_tests_properties(test_TorrentInfo PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase3)
+add_test(NAME test_PeerProtocol COMMAND test_PeerProtocol)
+set_tests_properties(test_PeerProtocol PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase3)
 
 # libFuzzer target: separate sanitizer set, must NOT inherit the ASan/UBSan flags above.
 if(TORRENTTOP_BUILD_FUZZERS)
