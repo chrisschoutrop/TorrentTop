@@ -179,6 +179,10 @@ class test_PeerProtocol
 			std::vector<std::byte> keepalive;
 			peer_protocol_detail::append_be32(keepalive, 0u);
 			expect_throw_code([&] { decode_message(keepalive); }, "6d7e8f");
+
+			// encode_message rejects payloads that would push the frame past the cap.
+			std::vector<std::byte> max_payload(static_cast<size_t>(kMaxMessageLength), std::byte{0});
+			expect_throw_code([&] { encode_message(MsgId::Choke, max_payload); }, "8e9fa0");
 		}
 
 		static void test_parse_piece_payload()
@@ -250,6 +254,9 @@ class test_PeerProtocol
 			const std::vector<std::byte> wire = {std::byte{0xFF}};
 			const BitField parsed = BitField::from_bytes(wire, static_cast<size_t>(3));
 			BOOST_CHECK_EQUAL(parsed.size(), static_cast<size_t>(3));
+			// Non-zero spare trailing bits are masked to zero (canonical BEP-3 output).
+			BOOST_REQUIRE_EQUAL(parsed.to_bytes().size(), static_cast<size_t>(1));
+			BOOST_CHECK_EQUAL(static_cast<unsigned int>(parsed.to_bytes()[0]), 0xE0u);
 			BOOST_CHECK(parsed.get_bit(0));
 			BOOST_CHECK(parsed.get_bit(1));
 			BOOST_CHECK(parsed.get_bit(2));

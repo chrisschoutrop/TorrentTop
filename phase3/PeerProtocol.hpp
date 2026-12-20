@@ -155,8 +155,15 @@ inline RemoteHandshake parse_handshake(std::span<const std::byte> data, const st
 // + id byte + payload. Note that a zero-length payload here is a normal
 // no-payload message (e.g. Choke); true keep-alives are zero-length FRAMES and
 // are written directly by the connection layer, never through this function.
+// Payloads whose size would make 1 + payload.size() exceed kMaxMessageLength
+// are rejected (#8e9fa0) so the length prefix can never truncate to uint32_t.
 inline std::vector<std::byte> encode_message(MsgId id, std::span<const std::byte> payload)
 {
+	if (payload.size() >= static_cast<size_t>(kMaxMessageLength))
+	{
+		throw std::invalid_argument("#8e9fa0: message payload exceeds the 1 MiB cap");
+	}
+
 	std::vector<std::byte> out;
 	out.reserve(static_cast<size_t>(5) + payload.size());
 	peer_protocol_detail::append_be32(out, static_cast<uint32_t>(static_cast<size_t>(1) + payload.size()));
@@ -261,9 +268,10 @@ class BitField
 
 		// Rebuild a bitfield from wire bytes. The explicit bit_count (piece count) is
 		// required because the byte length alone cannot determine it: spare trailing
-		// bits in the last byte are ignored (BEP-3 says they should be zero, but we do
-		// not reject non-zero spares). Whole extra bytes beyond ceil(bit_count/8) are
-		// likewise ignored; fewer than that many bytes is an error (#b1c2d3).
+		// bits in the last byte are accepted and masked to zero, so to_bytes() always
+		// emits canonical zeroed spares per BEP-3. Whole extra bytes beyond
+		// ceil(bit_count/8) are likewise ignored; fewer than that many bytes is an
+		// error (#b1c2d3).
 		static BitField from_bytes(std::span<const std::byte> bytes, size_t bit_count)
 		{
 			const size_t required = (bit_count + static_cast<size_t>(7)) / static_cast<size_t>(8);
@@ -278,6 +286,14 @@ class BitField
 			for (size_t i = 0; i < required; ++i)
 			{
 				out.m_bytes[i] = bytes[i];
+			}
+
+			const size_t rem = bit_count % static_cast<size_t>(8);
+
+			if (rem != 0)
+			{
+				const unsigned int mask = (0xFFu << (static_cast<size_t>(8) - rem)) & 0xFFu;
+				out.m_bytes[required - 1] &= static_cast<std::byte>(mask);
 			}
 
 			return out;
