@@ -219,3 +219,108 @@ Run these commands and fix any errors until all pass:
 Then commit ONLY (do NOT push):
 `git add -A && git commit -m "Phase 3 step 1: TorrentInfo parser"`
 </prompt>
+
+✅<prompt>
+Please address these code-review comments on `phase3/TorrentInfo.hpp` and `phase3/test_TorrentInfo.cpp` (keep all other files unchanged, do not start Step 2):
+
+1. **Overflow-safe `expected_pieces` in `phase3/TorrentInfo.hpp`:**
+   Replace:
+   `const uint64_t expected_pieces = (total_size + result.piece_length - 1) / result.piece_length;`
+   with the overflow-safe form:
+   `const uint64_t expected_pieces = (total_size == 0) ? 0 : 1 + (total_size - 1) / result.piece_length;`
+
+2. **Overflow check on multi-file `total_size` in `phase3/TorrentInfo.hpp`:**
+   Include `<limits>`. In the `files` loop, before `total_size += static_cast<uint64_t>(*entry_length);`, check:
+   `if (static_cast<uint64_t>(*entry_length) > std::numeric_limits<uint64_t>::max() - total_size)`
+   and throw `std::invalid_argument` with a fresh unique `#<6-hex>` code.
+
+3. **Consistent `length` check in `phase3/TorrentInfo.hpp`:**
+   For single-file `length`, reject `*single_length <= 0` (matching the multi-file entry check) instead of `*single_length < 0`, since a 0-byte torrent cannot have a non-empty `pieces` array anyway.
+
+4. **Safe `tellg()` check in `phase3/test_TorrentInfo.cpp`:**
+   In `readFileData()`, return `{}` if `length < 0` before casting to `size_t`.
+
+After applying the fixes:
+1. Run `python3 check_hex_codes.py`
+2. Run `bash check.sh`
+3. Run `git add phase3/TorrentInfo.hpp phase3/test_TorrentInfo.cpp && git commit -m "Phase 3 step 1: address review comments (overflow checks, length validation)"` (do NOT push, and do NOT use `git add -A` so unrelated files aren't swept in).
+</prompt>
+
+<prompt>
+You are implementing **Step 2 of Phase 3** (`phase3/PeerProtocol.hpp` and `phase3/test_PeerProtocol.cpp` — pure BEP-3 wire functions, no sockets).
+
+### Strict boundaries
+- Create ONLY `phase3/PeerProtocol.hpp` and `phase3/test_PeerProtocol.cpp`.
+- Make ONLY additive edits to `CMakeLists.txt` and `check.sh`.
+- Do NOT modify any `phase1/` or `phase2/` source files, `phase3/TorrentInfo.hpp`, `phase3/test_TorrentInfo.cpp`, or `README.md`.
+- Do NOT start Step 3.
+
+### 1. Create `phase3/PeerProtocol.hpp` (header-only, no sockets)
+Implement the following:
+- **Constants & types:**
+  - `kHandshakeLength = 68`
+  - `kProtocolString = "BitTorrent protocol"` (exactly 19 bytes, so the leading pstrlen byte is `0x13`, NOT `0x1c`)
+  - `kMaxMessageLength = 1048576` (1 MiB)
+  - `kMaxBlockSize = 16384`
+  - `enum class MsgId : uint8_t { Choke = 0, Unchoke = 1, Interested = 2, NotInterested = 3, Have = 4, Bitfield = 5, Request = 6, Piece = 7, Cancel = 8 };`
+  - `struct WireMessage { MsgId id; std::vector<std::byte> payload; };`
+- **Handshake:**
+  - `std::vector<std::byte> build_handshake(const std::array<std::byte, 20>& info_hash, const std::string& peer_id)`
+    - 68 bytes: `0x13` + `"BitTorrent protocol"` + 8 zero reserved bytes + 20-byte `info_hash` + 20-byte `peer_id`.
+    - Throws `std::invalid_argument` with a unique `#<6-hex>` code if `peer_id.size() != 20`.
+  - `struct RemoteHandshake { std::array<std::byte, 20> info_hash; std::string peer_id; };`
+  - `RemoteHandshake parse_handshake(std::span<const std::byte> data, const std::array<std::byte, 20>& expected_info_hash)`
+    - Rejects `size() != 68`, protocol-string mismatch (including wrong length byte), and `info_hash` mismatch — each with a **distinct** `#<6-hex>` code.
+- **Framing:**
+  - `std::vector<std::byte> encode_message(MsgId id, std::span<const std::byte> payload)`
+    - 4-byte big-endian length (`1 + payload.size()`) + 1-byte `id` + `payload`.
+  - `WireMessage decode_message(std::span<const std::byte> frame)`
+    - `frame` includes the 4-byte big-endian length prefix.
+    - Rejects length > `kMaxMessageLength`, empty payload (zero-length keep-alives are handled by the connection layer before calling this), and message ids > 8 — each with a distinct `#<6-hex>` code.
+    - Also validate `frame.size()` matches the declared length prefix.
+- **BitField:**
+  - `class BitField` with:
+    - `explicit BitField(size_t bits);`
+    - `void set_bit(size_t i);`
+    - `bool get_bit(size_t i) const;`
+    - `size_t size() const;`
+    - `std::vector<std::byte> to_bytes() const;`
+    - `static BitField from_bytes(std::span<const std::byte> bytes, size_t bit_count);`
+  - **MSB-first** bit ordering per BEP-3 (bit 0 / MSB of byte 0 = piece 0).
+  - `from_bytes` takes an explicit `bit_count` because byte length alone cannot determine it; ignore spare trailing bits in the last byte (document this choice in a header comment).
+- **Piece payload helper:**
+  - `struct PieceArgs { uint32_t index = 0; uint32_t begin = 0; std::span<const std::byte> block{}; };`
+  - `bool parse_piece_payload(std::span<const std::byte> payload, PieceArgs& out)`
+    - Layout: `<index (4B BE)><begin (4B BE)><block>`.
+    - Returns `false` if `payload.size() < 8`.
+- **Peer ID helper:**
+  - `inline std::string make_peer_id()` returning exactly 20 bytes: `"-TorrentTop v1      "` (document as a placeholder; BEP-10 flags are out of scope for Phase 3).
+
+### 2. Create `phase3/test_PeerProtocol.cpp` (Boost.Test, `BOOST_TEST_MODULE`)
+Write tests covering:
+- Handshake build → parse round-trip; **explicitly assert the first byte of the built handshake is `0x13`**.
+- Handshake rejections: wrong protocol string, wrong info hash, truncated input (67 bytes), non-20-byte `peer_id`.
+- `encode_message` / `decode_message` round-trip for every `MsgId` (`Choke` through `Cancel`).
+- Framing rejections: oversized length prefix (> `kMaxMessageLength`), unknown message id (`9`).
+- `parse_piece_payload`: rejects a 7-byte payload; parses a valid payload with exact `index`, `begin`, and `block` bytes.
+- `BitField`: `set_bit` / `get_bit` / `to_bytes` / `from_bytes` round-trip, explicit **MSB-first** ordering assertion, and the `bit_count` case (3-piece torrent → 1 byte, `size() == 3`, `get_bit(0..2)` work).
+- Note on `check_hex_codes.py`: if asserting specific `#<6-hex>` codes in the test, build the expected string at runtime (e.g. `std::string("#") + "abcdef"`) so the checker doesn't flag header + test as a duplicate code.
+
+### 3. Wire into build
+- `CMakeLists.txt`: add `test_PeerProtocol` to `TORRENTTOP_TARGETS`, link `Boost::unit_test_framework`, and add a `ctest` entry with `WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase3`.
+- `check.sh`: append the matching run block (`cd phase3 && ../build/bin/test_PeerProtocol` under `timeout 120s`).
+
+### Constraints & gotchas
+- Compiled with `-std=c++23 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror` and ASan+UBSan ON by default. Use explicit casts on all big-endian encode/decode and `size_t`/`uint32_t` boundaries.
+- Every new error string must have a **unique** `#<6-hex>` code repo-wide; run `python3 check_hex_codes.py` right after writing the header.
+- No raw `new(`/`delete(` or other functions banned by `check.sh`.
+
+### Verification & commit
+1. `python3 check_hex_codes.py`
+2. `cmake -S . -B build && cmake --build build -j`
+3. `ctest --test-dir build` (expect 5/5 pass)
+4. `bash check.sh` (must pass end-to-end)
+
+Then commit ONLY the Step 2 files (do NOT use `git add -A`, do NOT push):
+`git add phase3/PeerProtocol.hpp phase3/test_PeerProtocol.cpp CMakeLists.txt check.sh && git commit -m "Phase 3 step 2: BEP-3 wire protocol functions"`
+</prompt>
