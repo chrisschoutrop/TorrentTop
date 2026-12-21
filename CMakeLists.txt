@@ -51,7 +51,7 @@ else()
     endif()
 endif()
 
-# The 11 regular executables — target names must stay identical to the old binaries.
+# The 13 regular executables — target names must stay identical to the old binaries.
 add_executable(test_BencodeParser phase1/test_BencodeParser.cpp)
 add_executable(exp_sha_hash phase1/exp_sha_hash.cpp)
 add_executable(exp_read_torrent phase1/exp_read_torrent.cpp)
@@ -93,7 +93,7 @@ foreach(t IN LISTS TORRENTTOP_TARGETS)
     target_link_libraries(${t} PRIVATE ${TORRENTTOP_BOOST_TARGET})
 endforeach()
 
-# Boost.Test (linked framework) for the 3 unit-test executables only. The fuzzer
+# Boost.Test (linked framework) for the 7 unit-test executables only. The fuzzer
 # target must NOT link it: its build is guarded by -DFUZZER=1 and provides no main().
 target_link_libraries(test_BencodeParser PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_HttpTransport PRIVATE Boost::unit_test_framework)

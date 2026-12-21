@@ -57,7 +57,8 @@ class PieceAssembler
 
 			const uint64_t piece_size = m_info.piece_size(piece_index);
 
-			if (piece_size == 0 || static_cast<uint64_t>(offset) + static_cast<uint64_t>(data.size()) > piece_size)
+			// A zero-length block carries no data and must not allocate a buffer.
+			if (data.empty() || piece_size == 0 || static_cast<uint64_t>(offset) + static_cast<uint64_t>(data.size()) > piece_size)
 			{
 				return BlockStatus::OutOfRange;
 			}

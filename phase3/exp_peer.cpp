@@ -226,6 +226,8 @@ int main()
 			std::cout << "initial message id=" << static_cast<int>(msg->id) << '\n';
 		}
 
+		// We hold no pieces yet: advertise a zero bitfield, then express interest.
+		conn.send_bitfield(BitField(info.piece_count()));
 		conn.send_interested(true);
 
 		PieceAssembler assembler(info);

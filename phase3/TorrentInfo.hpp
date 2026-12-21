@@ -38,6 +38,13 @@ struct TorrentInfo
 			return 0;
 		}
 
+		// Guard the multiply: a hand-built TorrentInfo (not via parse_torrent)
+		// could pair a huge piece_length with a large index.
+		if (piece_length != 0 && index > std::numeric_limits<uint64_t>::max() / piece_length)
+		{
+			return 0;
+		}
+
 		const uint64_t offset = index * piece_length;
 
 		if (offset >= total_size)

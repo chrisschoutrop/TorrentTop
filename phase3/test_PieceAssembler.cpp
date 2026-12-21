@@ -150,6 +150,9 @@ class test_PieceAssembler
 			BOOST_CHECK(assembler.add_block(2, 100, block_span(content, 2, 0, 100)) == PieceAssembler::BlockStatus::OutOfRange);
 			BOOST_CHECK(assembler.add_block(2, 176, block_span(content, 2, 0, 1)) == PieceAssembler::BlockStatus::OutOfRange);
 
+			// A zero-length block carries no data and allocates nothing.
+			BOOST_CHECK(assembler.add_block(0, 0, std::span<const std::byte> {}) == PieceAssembler::BlockStatus::OutOfRange);
+
 			// Rejected blocks allocate nothing.
 			BOOST_CHECK_EQUAL(assembler.memory_usage_bytes(), static_cast<size_t>(0));
 

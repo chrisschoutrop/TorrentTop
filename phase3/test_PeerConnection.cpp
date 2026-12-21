@@ -79,6 +79,14 @@ class test_PeerConnection
 			BOOST_CHECK(PeerConnection::is_private_or_loopback("::ffff:10.0.0.1"));
 			BOOST_CHECK(PeerConnection::is_private_or_loopback("example.com"));
 			BOOST_CHECK(!PeerConnection::is_private_or_loopback("8.8.8.8"));
+			// Range boundaries: just outside each private range is public.
+			BOOST_CHECK(!PeerConnection::is_private_or_loopback("172.15.0.1"));
+			BOOST_CHECK(!PeerConnection::is_private_or_loopback("172.32.0.1"));
+			BOOST_CHECK(!PeerConnection::is_private_or_loopback("100.63.0.1"));
+			BOOST_CHECK(!PeerConnection::is_private_or_loopback("100.128.0.1"));
+			BOOST_CHECK(!PeerConnection::is_private_or_loopback("169.253.0.1"));
+			BOOST_CHECK(!PeerConnection::is_private_or_loopback("::ffff:8.8.8.8"));
+			BOOST_CHECK(!PeerConnection::is_private_or_loopback("2001:db8::1"));
 
 			// Self-connect tuple checks
 			const std::vector<std::string> local_ips = {"127.0.0.1", "192.168.1.10"};
@@ -285,6 +293,42 @@ class test_PeerConnection
 			BOOST_REQUIRE(piece_msg.has_value());
 			BOOST_CHECK(piece_msg->id == MsgId::Piece);
 		}
+
+		static void test_corrupt_piece_index()
+		{
+			const std::array<std::byte, 20> info_hash = make_info_hash();
+			const std::vector<std::byte> expected_piece = make_piece(64, 99);
+
+			MockPeerConfig mcfg;
+			mcfg.handshake = MockPeerConfig::HandshakeMode::Valid;
+			mcfg.piece_length = 64;
+			mcfg.pieces.push_back(expected_piece);
+			mcfg.corrupt_piece_index = 0;
+			mock_peer server(mcfg);
+
+			PeerConfig cfg;
+			cfg.allow_private_peers = true;
+			PeerConnection conn(cfg);
+			conn.connect("127.0.0.1", server.port());
+			conn.handshake(info_hash);
+
+			// Drain the initial Bitfield + Unchoke.
+			BOOST_REQUIRE(conn.receive_message().has_value());
+			BOOST_REQUIRE(conn.receive_message().has_value());
+
+			conn.send_request(0, 0, 64);
+
+			const std::optional<WireMessage> piece_msg = conn.receive_message();
+			BOOST_REQUIRE(piece_msg.has_value());
+			BOOST_CHECK(piece_msg->id == MsgId::Piece);
+
+			PieceArgs args{};
+			BOOST_REQUIRE(parse_piece_payload(piece_msg->payload, args));
+			BOOST_REQUIRE_EQUAL(args.block.size(), expected_piece.size());
+			// The mock flips exactly the first byte of the corrupted piece.
+			BOOST_CHECK(args.block[0] != expected_piece[0]);
+			BOOST_CHECK(args.block[1] == expected_piece[1]);
+		}
 };
 
 BOOST_AUTO_TEST_CASE(test_security_checks)
@@ -310,4 +354,9 @@ BOOST_AUTO_TEST_CASE(test_oversized_prefix_rejected)
 BOOST_AUTO_TEST_CASE(test_choke_then_unchoke)
 {
 	test_PeerConnection::test_choke_then_unchoke();
+}
+
+BOOST_AUTO_TEST_CASE(test_corrupt_piece_index)
+{
+	test_PeerConnection::test_corrupt_piece_index();
 }
