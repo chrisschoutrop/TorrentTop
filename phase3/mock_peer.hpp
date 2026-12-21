@@ -1,0 +1,373 @@
+#ifndef MOCK_PEER_HPP
+#define MOCK_PEER_HPP
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <boost/asio.hpp>
+
+#include "PeerProtocol.hpp"
+
+// Hermetic loopback-only fake BitTorrent peer for Phase 3 tests and demos.
+// Modeled on phase2/local_test_server.hpp: binds 127.0.0.1:0, serves in a
+// background thread, and closes BOTH the acceptor and the active socket in
+// the destructor so join() cannot hang (e.g. during Silent mode).
+
+struct MockPeerConfig
+{
+	enum class HandshakeMode
+	{
+		Valid,
+		WrongProtocol,
+		WrongInfoHash,
+		Silent
+	};
+
+	enum class Misbehavior
+	{
+		None,
+		OversizedPrefix
+	};
+
+	HandshakeMode handshake = HandshakeMode::Valid;
+	bool choke_then_unchoke_on_first_request = false;
+	int corrupt_piece_index = -1;
+	uint64_t piece_length = 0;
+	std::vector<std::vector<std::byte>> pieces;
+	Misbehavior misbehavior = Misbehavior::None;
+	bool inject_keepalive_before_piece = false;
+};
+
+class mock_peer
+{
+	public:
+		explicit mock_peer(MockPeerConfig config)
+			: m_config(std::move(config)),
+			  m_acceptor(m_io, boost::asio::ip::tcp::endpoint(boost::asio::ip::make_address("127.0.0.1"), 0)),
+			  m_port(m_acceptor.local_endpoint().port())
+		{
+			m_thread = std::thread([this]()
+			{
+				serve();
+			});
+		}
+
+		~mock_peer()
+		{
+			m_stop.store(true);
+			boost::system::error_code ec;
+			m_acceptor.close(ec);
+
+			{
+				std::lock_guard<std::mutex> lock(m_socket_mutex);
+
+				if (m_active_socket != nullptr)
+				{
+					m_active_socket->close(ec);
+				}
+			}
+
+			if (m_thread.joinable())
+			{
+				m_thread.join();
+			}
+		}
+
+		mock_peer(const mock_peer&) = delete;
+		mock_peer& operator=(const mock_peer&) = delete;
+
+		uint16_t port() const
+		{
+			return m_port;
+		}
+
+		size_t request_count() const
+		{
+			return m_request_count.load();
+		}
+
+	private:
+		void set_active_socket(boost::asio::ip::tcp::socket* sock)
+		{
+			std::lock_guard<std::mutex> lock(m_socket_mutex);
+			m_active_socket = sock;
+		}
+
+		void clear_active_socket(boost::asio::ip::tcp::socket* sock)
+		{
+			std::lock_guard<std::mutex> lock(m_socket_mutex);
+
+			if (m_active_socket == sock)
+			{
+				m_active_socket = nullptr;
+			}
+		}
+
+		void serve()
+		{
+			while (!m_stop.load())
+			{
+				boost::asio::ip::tcp::socket socket(m_io);
+				boost::system::error_code ec;
+				m_acceptor.accept(socket, ec);
+
+				if (ec || m_stop.load())
+				{
+					break;
+				}
+
+				set_active_socket(&socket);
+
+				try
+				{
+					handle_connection(socket);
+				}
+				catch (...)
+				{
+					// Early client disconnects are expected in negative tests.
+				}
+
+				boost::system::error_code close_ec;
+				socket.close(close_ec);
+				clear_active_socket(&socket);
+			}
+		}
+
+		static bool is_valid_client_protocol(std::span<const std::byte> hs)
+		{
+			if (hs.size() != kHandshakeLength)
+			{
+				return false;
+			}
+
+			if (static_cast<size_t>(hs[0]) != kProtocolStringLength)
+			{
+				return false;
+			}
+
+			for (size_t i = 0; i < kProtocolStringLength; ++i)
+			{
+				if (hs[1 + i] != static_cast<std::byte>(kProtocolString[i]))
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		void handle_connection(boost::asio::ip::tcp::socket& socket)
+		{
+			std::array<std::byte, kHandshakeLength> client_hs{};
+			boost::asio::read(socket, boost::asio::buffer(client_hs));
+
+			if (!is_valid_client_protocol(client_hs))
+			{
+				return;
+			}
+
+			if (m_config.handshake == MockPeerConfig::HandshakeMode::Silent)
+			{
+				// Keep the socket open without responding until client timeout or shutdown.
+				std::array<std::byte, 16> sink{};
+				boost::system::error_code ec;
+
+				while (!m_stop.load())
+				{
+					socket.read_some(boost::asio::buffer(sink), ec);
+
+					if (ec)
+					{
+						break;
+					}
+				}
+
+				return;
+			}
+
+			std::array<std::byte, 20> info_hash{};
+			const size_t info_offset = 1 + kProtocolStringLength + static_cast<size_t>(8);
+
+			for (size_t i = 0; i < static_cast<size_t>(20); ++i)
+			{
+				info_hash[i] = client_hs[info_offset + i];
+			}
+
+			std::vector<std::byte> reply_hs = build_handshake(info_hash, make_peer_id());
+
+			if (m_config.handshake == MockPeerConfig::HandshakeMode::WrongProtocol)
+			{
+				reply_hs[5] ^= std::byte{0x01};
+			}
+			else if (m_config.handshake == MockPeerConfig::HandshakeMode::WrongInfoHash)
+			{
+				reply_hs[info_offset] ^= std::byte{0x01};
+			}
+
+			boost::asio::write(socket, boost::asio::buffer(reply_hs));
+
+			if (m_config.handshake != MockPeerConfig::HandshakeMode::Valid)
+			{
+				return;
+			}
+
+			if (m_config.misbehavior == MockPeerConfig::Misbehavior::OversizedPrefix)
+			{
+				std::vector<std::byte> prefix;
+				peer_protocol_detail::append_be32(prefix, 0x7FFFFFFFu);
+				boost::asio::write(socket, boost::asio::buffer(prefix));
+				return;
+			}
+
+			BitField bf(m_config.pieces.size());
+
+			for (size_t i = 0; i < m_config.pieces.size(); ++i)
+			{
+				bf.set_bit(i);
+			}
+
+			const std::vector<std::byte> bf_frame = encode_message(MsgId::Bitfield, bf.to_bytes());
+			boost::asio::write(socket, boost::asio::buffer(bf_frame));
+
+			bool choked = m_config.choke_then_unchoke_on_first_request;
+
+			if (choked)
+			{
+				const std::vector<std::byte> choke_frame = encode_message(MsgId::Choke, {});
+				boost::asio::write(socket, boost::asio::buffer(choke_frame));
+			}
+			else
+			{
+				const std::vector<std::byte> unchoke_frame = encode_message(MsgId::Unchoke, {});
+				boost::asio::write(socket, boost::asio::buffer(unchoke_frame));
+			}
+
+			while (!m_stop.load())
+			{
+				std::array<std::byte, 4> len_buf{};
+				boost::system::error_code ec;
+				boost::asio::read(socket, boost::asio::buffer(len_buf), ec);
+
+				if (ec)
+				{
+					break;
+				}
+
+				const uint32_t msg_len = peer_protocol_detail::read_be32(len_buf);
+
+				if (msg_len == 0)
+				{
+					continue; // keep-alive
+				}
+
+				if (msg_len > kMaxMessageLength)
+				{
+					break;
+				}
+
+				std::vector<std::byte> frame;
+				frame.resize(static_cast<size_t>(4) + static_cast<size_t>(msg_len));
+
+				for (size_t i = 0; i < static_cast<size_t>(4); ++i)
+				{
+					frame[i] = len_buf[i];
+				}
+
+				boost::asio::read(socket, boost::asio::buffer(frame.data() + 4, static_cast<size_t>(msg_len)), ec);
+
+				if (ec)
+				{
+					break;
+				}
+
+				const WireMessage msg = decode_message(frame);
+
+				if (msg.id == MsgId::Cancel)
+				{
+					continue;
+				}
+
+				if (msg.id == MsgId::Request)
+				{
+					if (msg.payload.size() != static_cast<size_t>(12))
+					{
+						continue;
+					}
+
+					const size_t req_num = m_request_count.fetch_add(1);
+
+					if (req_num == 0 && choked)
+					{
+						const std::vector<std::byte> unchoke_frame = encode_message(MsgId::Unchoke, {});
+						boost::asio::write(socket, boost::asio::buffer(unchoke_frame));
+						choked = false;
+					}
+
+					const std::span<const std::byte> p(msg.payload);
+					const uint32_t index = peer_protocol_detail::read_be32(p.subspan(0, 4));
+					const uint32_t begin = peer_protocol_detail::read_be32(p.subspan(4, 4));
+					const uint32_t req_len = peer_protocol_detail::read_be32(p.subspan(8, 4));
+
+					if (index >= m_config.pieces.size())
+					{
+						continue;
+					}
+
+					const std::vector<std::byte>& piece = m_config.pieces[index];
+
+					if (begin > piece.size())
+					{
+						continue;
+					}
+
+					const size_t remaining = piece.size() - static_cast<size_t>(begin);
+					const size_t to_send = std::min(static_cast<size_t>(req_len), remaining);
+
+					if (m_config.inject_keepalive_before_piece)
+					{
+						const std::array<std::byte, 4> keepalive{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0}};
+						boost::asio::write(socket, boost::asio::buffer(keepalive));
+					}
+
+					std::vector<std::byte> piece_payload;
+					piece_payload.reserve(static_cast<size_t>(8) + to_send);
+					peer_protocol_detail::append_be32(piece_payload, index);
+					peer_protocol_detail::append_be32(piece_payload, begin);
+
+					for (size_t i = 0; i < to_send; ++i)
+					{
+						std::byte b = piece[static_cast<size_t>(begin) + i];
+
+						if (static_cast<int>(index) == m_config.corrupt_piece_index && i == 0)
+						{
+							b ^= std::byte{0xFF};
+						}
+
+						piece_payload.push_back(b);
+					}
+
+					const std::vector<std::byte> piece_frame = encode_message(MsgId::Piece, piece_payload);
+					boost::asio::write(socket, boost::asio::buffer(piece_frame));
+				}
+			}
+		}
+
+		MockPeerConfig m_config;
+		boost::asio::io_context m_io;
+		boost::asio::ip::tcp::acceptor m_acceptor;
+		uint16_t m_port = 0;
+		std::atomic<bool> m_stop{false};
+		std::atomic<size_t> m_request_count{0};
+		std::mutex m_socket_mutex;
+		boost::asio::ip::tcp::socket* m_active_socket = nullptr;
+		std::thread m_thread;
+};
+
+#endif // MOCK_PEER_HPP

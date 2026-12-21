@@ -1,0 +1,573 @@
+#ifndef PEER_CONNECTION_HPP
+#define PEER_CONNECTION_HPP
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <boost/asio.hpp>
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <poll.h>
+#endif
+
+#if defined(__linux__)
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
+
+#include "PeerProtocol.hpp"
+
+// Synchronous single-peer TCP client over Boost.Asio.
+// Deadline pattern follows phase2/HttpTransport.hpp: poll(2) per-operation
+// deadlines on unix, Asio steady_timer elsewhere.
+
+struct PeerConfig
+{
+	std::chrono::milliseconds timeout{5000};
+	bool allow_private_peers = false;
+	std::vector<std::string> local_ips{};
+	uint16_t listen_port = 0;
+};
+
+inline std::vector<std::string> collect_local_ips()
+{
+#if defined(__linux__)
+	std::vector<std::string> ips;
+	struct ifaddrs* ifaddr = nullptr;
+
+	if (::getifaddrs(&ifaddr) != 0 || ifaddr == nullptr)
+	{
+		return ips;
+	}
+
+	for (struct ifaddrs* ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next)
+	{
+		if (ifa->ifa_addr == nullptr)
+		{
+			continue;
+		}
+
+		const int family = ifa->ifa_addr->sa_family;
+
+		if (family == AF_INET)
+		{
+			char host[INET_ADDRSTRLEN]{};
+			const auto* sa_in = reinterpret_cast<const struct sockaddr_in*>(ifa->ifa_addr);
+
+			if (::inet_ntop(AF_INET, &sa_in->sin_addr, host, sizeof(host)) != nullptr)
+			{
+				ips.emplace_back(host);
+			}
+		}
+		else if (family == AF_INET6)
+		{
+			char host[INET6_ADDRSTRLEN]{};
+			const auto* sa_in6 = reinterpret_cast<const struct sockaddr_in6*>(ifa->ifa_addr);
+
+			if (::inet_ntop(AF_INET6, &sa_in6->sin6_addr, host, sizeof(host)) != nullptr)
+			{
+				ips.emplace_back(host);
+			}
+		}
+	}
+
+	::freeifaddrs(ifaddr);
+	return ips;
+#else
+	return {};
+#endif
+}
+
+class PeerConnection
+{
+	public:
+		explicit PeerConnection(PeerConfig config = {})
+			: m_config(std::move(config)), m_socket(m_io)
+		{
+		}
+
+		~PeerConnection()
+		{
+			close();
+		}
+
+		PeerConnection(const PeerConnection&) = delete;
+		PeerConnection& operator=(const PeerConnection&) = delete;
+
+		static bool is_private_or_loopback(const std::string& ip)
+		{
+			boost::system::error_code ec;
+			const boost::asio::ip::address addr = boost::asio::ip::make_address(ip, ec);
+
+			if (ec)
+			{
+				// Non-literal hostnames / unparseable strings are treated as private.
+				return true;
+			}
+
+			if (addr.is_v6())
+			{
+				const boost::asio::ip::address_v6 v6 = addr.to_v6();
+
+				if (v6.is_v4_mapped())
+				{
+					const boost::asio::ip::address_v4 mapped = boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped, v6);
+					return is_private_v4(mapped);
+				}
+
+				if (v6.is_loopback())
+				{
+					return true; // ::1
+				}
+
+				const auto bytes = v6.to_bytes();
+
+				// fc00::/7 (ULA)
+				if ((bytes[0] & 0xFEu) == 0xFCu)
+				{
+					return true;
+				}
+
+				// fe80::/10 (link-local)
+				if (bytes[0] == 0xFEu && (bytes[1] & 0xC0u) == 0x80u)
+				{
+					return true;
+				}
+
+				return false;
+			}
+
+			return is_private_v4(addr.to_v4());
+		}
+
+		static bool is_self_connect(const std::string& ip, uint16_t port, const std::vector<std::string>& local_ips, uint16_t listen_port)
+		{
+			if (listen_port == 0 || port != listen_port)
+			{
+				return false;
+			}
+
+			for (const std::string& local_ip : local_ips)
+			{
+				if (local_ip == ip)
+				{
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		void connect(const std::string& ip, uint16_t port)
+		{
+			if (!m_config.allow_private_peers && is_private_or_loopback(ip))
+			{
+				throw std::invalid_argument("#1a4b7c: refusing connection to private or loopback peer");
+			}
+
+			if (is_self_connect(ip, port, m_config.local_ips, m_config.listen_port))
+			{
+				throw std::invalid_argument("#2d5e8f: refusing self-connect to local listen address");
+			}
+
+			boost::system::error_code ec;
+			const boost::asio::ip::address addr = boost::asio::ip::make_address(ip, ec);
+
+			if (ec)
+			{
+				throw std::invalid_argument("#3c6f9a: invalid peer IP literal");
+			}
+
+			close();
+			const boost::asio::ip::tcp::endpoint endpoint(addr, port);
+			connect_with_timeout(endpoint);
+		}
+
+		void handshake(const std::array<std::byte, 20>& info_hash)
+		{
+			const std::vector<std::byte> hs = build_handshake(info_hash, make_peer_id());
+			write_exact(hs);
+
+			std::array<std::byte, kHandshakeLength> reply{};
+			read_exact(reply);
+
+			const RemoteHandshake remote = parse_handshake(reply, info_hash);
+			m_remote_peer_id = remote.peer_id;
+		}
+
+		const std::string& remote_peer_id() const
+		{
+			return m_remote_peer_id;
+		}
+
+		std::optional<WireMessage> receive_message()
+		{
+			std::array<std::byte, 4> len_buf{};
+			read_exact(len_buf);
+
+			const uint32_t declared = peer_protocol_detail::read_be32(len_buf);
+
+			if (declared == 0)
+			{
+				return std::nullopt; // keep-alive
+			}
+
+			if (declared > kMaxMessageLength)
+			{
+				close();
+				throw std::runtime_error("#4e7a1b: peer sent oversized message length prefix");
+			}
+
+			std::vector<std::byte> frame;
+			frame.resize(static_cast<size_t>(4) + static_cast<size_t>(declared));
+
+			for (size_t i = 0; i < static_cast<size_t>(4); ++i)
+			{
+				frame[i] = len_buf[i];
+			}
+
+			read_exact(std::span<std::byte>(frame.data() + 4, static_cast<size_t>(declared)));
+			return decode_message(frame);
+		}
+
+		void send_message(MsgId id, std::span<const std::byte> payload)
+		{
+			const std::vector<std::byte> frame = encode_message(id, payload);
+			write_exact(frame);
+		}
+
+		void send_choke()
+		{
+			send_message(MsgId::Choke, {});
+		}
+
+		void send_unchoke()
+		{
+			send_message(MsgId::Unchoke, {});
+		}
+
+		void send_interested(bool interested)
+		{
+			send_message(interested ? MsgId::Interested : MsgId::NotInterested, {});
+		}
+
+		void send_have(uint32_t piece_index)
+		{
+			std::vector<std::byte> payload;
+			peer_protocol_detail::append_be32(payload, piece_index);
+			send_message(MsgId::Have, payload);
+		}
+
+		void send_bitfield(const BitField& bf)
+		{
+			const std::vector<std::byte> bytes = bf.to_bytes();
+			send_message(MsgId::Bitfield, bytes);
+		}
+
+		void send_request(uint32_t index, uint32_t offset, uint32_t length)
+		{
+			if (length == 0 || length > kMaxBlockSize)
+			{
+				throw std::invalid_argument("#5f8b2c: request block length must be in 1..16384");
+			}
+
+			std::vector<std::byte> payload;
+			payload.reserve(static_cast<size_t>(12));
+			peer_protocol_detail::append_be32(payload, index);
+			peer_protocol_detail::append_be32(payload, offset);
+			peer_protocol_detail::append_be32(payload, length);
+			send_message(MsgId::Request, payload);
+		}
+
+		void send_piece(uint32_t index, uint32_t begin, std::span<const std::byte> block)
+		{
+			std::vector<std::byte> payload;
+			payload.reserve(static_cast<size_t>(8) + block.size());
+			peer_protocol_detail::append_be32(payload, index);
+			peer_protocol_detail::append_be32(payload, begin);
+			payload.insert(payload.end(), block.begin(), block.end());
+			send_message(MsgId::Piece, payload);
+		}
+
+		void send_cancel(uint32_t index, uint32_t offset, uint32_t length)
+		{
+			std::vector<std::byte> payload;
+			payload.reserve(static_cast<size_t>(12));
+			peer_protocol_detail::append_be32(payload, index);
+			peer_protocol_detail::append_be32(payload, offset);
+			peer_protocol_detail::append_be32(payload, length);
+			send_message(MsgId::Cancel, payload);
+		}
+
+		void close()
+		{
+			if (m_socket.is_open())
+			{
+				boost::system::error_code ec;
+				m_socket.close(ec);
+			}
+		}
+
+	private:
+		static bool is_private_v4(const boost::asio::ip::address_v4& v4)
+		{
+			const uint32_t addr = v4.to_uint();
+
+			if ((addr & 0xFF000000u) == 0x7F000000u)
+			{
+				return true; // 127.0.0.0/8 (loopback)
+			}
+
+			if ((addr & 0xFF000000u) == 0x00000000u)
+			{
+				return true; // 0.0.0.0/8 ("this network")
+			}
+
+			if ((addr & 0xFF000000u) == 0x0A000000u)
+			{
+				return true; // 10.0.0.0/8
+			}
+
+			if ((addr & 0xFFF00000u) == 0xAC100000u)
+			{
+				return true; // 172.16.0.0/12
+			}
+
+			if ((addr & 0xFFFF0000u) == 0xC0A80000u)
+			{
+				return true; // 192.168.0.0/16
+			}
+
+			if ((addr & 0xFFFF0000u) == 0xA9FE0000u)
+			{
+				return true; // 169.254.0.0/16 (link-local)
+			}
+
+			return false;
+		}
+
+#if defined(__unix__) || defined(__APPLE__)
+		void wait_for_fd(short events, const char* timeout_err)
+		{
+			const int fd = m_socket.native_handle();
+			struct pollfd pfd{};
+			pfd.fd = fd;
+			pfd.events = events;
+
+			const auto timeout_ms = std::max<int64_t>(0, m_config.timeout.count());
+			const int rc = ::poll(&pfd, 1, static_cast<int>(timeout_ms));
+
+			if (rc == 0)
+			{
+				close();
+				throw std::runtime_error(timeout_err);
+			}
+
+			if (rc < 0)
+			{
+				close();
+				throw std::runtime_error("#6a9c3d: poll() failed on peer socket");
+			}
+		}
+
+		void connect_with_timeout(const boost::asio::ip::tcp::endpoint& endpoint)
+		{
+			boost::system::error_code ec;
+			m_socket.open(endpoint.protocol(), ec);
+
+			if (ec)
+			{
+				throw std::runtime_error("#7b0d4e: failed to open peer socket");
+			}
+
+			m_socket.non_blocking(true, ec);
+			m_socket.connect(endpoint, ec);
+
+			if (ec == boost::asio::error::in_progress || ec == boost::asio::error::would_block)
+			{
+				wait_for_fd(POLLOUT, "#8c1e5f: peer TCP connect timed out");
+				boost::asio::socket_base::error opt;
+				m_socket.get_option(opt, ec);
+
+				if (ec || opt.value() != 0)
+				{
+					close();
+					throw std::runtime_error("#9d2f6a: peer TCP connect failed");
+				}
+			}
+			else if (ec)
+			{
+				close();
+				throw std::runtime_error("#9d2f6a: peer TCP connect failed");
+			}
+
+			m_socket.non_blocking(false, ec);
+		}
+
+		void read_exact(std::span<std::byte> dst)
+		{
+			size_t total = 0;
+
+			while (total < dst.size())
+			{
+				wait_for_fd(POLLIN, "#a13e7b: peer read timed out");
+				boost::system::error_code ec;
+				const size_t n = m_socket.read_some(boost::asio::buffer(dst.data() + total, dst.size() - total), ec);
+
+				if (ec || n == 0)
+				{
+					close();
+					throw std::runtime_error("#b24f8c: peer connection closed during read");
+				}
+
+				total += n;
+			}
+		}
+
+		void write_exact(std::span<const std::byte> src)
+		{
+			size_t total = 0;
+
+			while (total < src.size())
+			{
+				wait_for_fd(POLLOUT, "#c35a9d: peer write timed out");
+				boost::system::error_code ec;
+				const size_t n = m_socket.write_some(boost::asio::buffer(src.data() + total, src.size() - total), ec);
+
+				if (ec || n == 0)
+				{
+					close();
+					throw std::runtime_error("#d46b0e: peer connection closed during write");
+				}
+
+				total += n;
+			}
+		}
+#else
+		void connect_with_timeout(const boost::asio::ip::tcp::endpoint& endpoint)
+		{
+			boost::system::error_code connect_ec = boost::asio::error::would_block;
+			boost::asio::steady_timer timer(m_io, m_config.timeout);
+			bool timed_out = false;
+
+			timer.async_wait([&](const boost::system::error_code& ec)
+			{
+				if (!ec)
+				{
+					timed_out = true;
+					close();
+				}
+			});
+
+			m_socket.async_connect(endpoint, [&](const boost::system::error_code& ec)
+			{
+				connect_ec = ec;
+				timer.cancel();
+			});
+
+			m_io.restart();
+			m_io.run();
+
+			if (timed_out)
+			{
+				throw std::runtime_error("#8c1e5f: peer TCP connect timed out");
+			}
+
+			if (connect_ec)
+			{
+				close();
+				throw std::runtime_error("#9d2f6a: peer TCP connect failed");
+			}
+		}
+
+		void read_exact(std::span<std::byte> dst)
+		{
+			boost::system::error_code io_ec = boost::asio::error::would_block;
+			boost::asio::steady_timer timer(m_io, m_config.timeout);
+			bool timed_out = false;
+
+			timer.async_wait([&](const boost::system::error_code& ec)
+			{
+				if (!ec)
+				{
+					timed_out = true;
+					close();
+				}
+			});
+
+			boost::asio::async_read(m_socket, boost::asio::buffer(dst.data(), dst.size()),
+				[&](const boost::system::error_code& ec, size_t)
+				{
+					io_ec = ec;
+					timer.cancel();
+				});
+
+			m_io.restart();
+			m_io.run();
+
+			if (timed_out)
+			{
+				throw std::runtime_error("#a13e7b: peer read timed out");
+			}
+
+			if (io_ec)
+			{
+				close();
+				throw std::runtime_error("#b24f8c: peer connection closed during read");
+			}
+		}
+
+		void write_exact(std::span<const std::byte> src)
+		{
+			boost::system::error_code io_ec = boost::asio::error::would_block;
+			boost::asio::steady_timer timer(m_io, m_config.timeout);
+			bool timed_out = false;
+
+			timer.async_wait([&](const boost::system::error_code& ec)
+			{
+				if (!ec)
+				{
+					timed_out = true;
+					close();
+				}
+			});
+
+			boost::asio::async_write(m_socket, boost::asio::buffer(src.data(), src.size()),
+				[&](const boost::system::error_code& ec, size_t)
+				{
+					io_ec = ec;
+					timer.cancel();
+				});
+
+			m_io.restart();
+			m_io.run();
+
+			if (timed_out)
+			{
+				throw std::runtime_error("#c35a9d: peer write timed out");
+			}
+
+			if (io_ec)
+			{
+				close();
+				throw std::runtime_error("#d46b0e: peer connection closed during write");
+			}
+		}
+#endif
+
+		PeerConfig m_config;
+		boost::asio::io_context m_io;
+		boost::asio::ip::tcp::socket m_socket;
+		std::string m_remote_peer_id;
+};
+
+#endif // PEER_CONNECTION_HPP

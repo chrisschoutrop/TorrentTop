@@ -475,6 +475,106 @@ Then commit ONLY the Step 3 files (do NOT use `git add -A`, do NOT push):
 `git add phase3/mock_peer.hpp phase3/PeerConnection.hpp phase3/test_PeerConnection.cpp CMakeLists.txt check.sh && git commit -m "Phase 3 step 3: PeerConnection with peer filtering and self-connect prevention"`
 </prompt>
 
+❌<prompt>
+You are implementing **Step 3 of Phase 3** (`phase3/mock_peer.hpp`, `phase3/PeerConnection.hpp`, `phase3/test_PeerConnection.cpp`).
+
+Work through the checklist below **one item at a time**. Complete and verify each sub-task before moving to the next. Do NOT modify `phase1/`, `phase2/`, `TorrentInfo.hpp`, `PeerProtocol.hpp`, their tests, or `README.md`. Do NOT start Step 4.
+
+### Task Checklist
+
+- [ ] **1. Inspect reference files (read-only)**
+  - Read `phase2/local_test_server.hpp` (for the loopback server thread pattern).
+  - Read `phase2/HttpTransport.hpp` (for the `poll(2)` deadline pattern on unix / Asio timers elsewhere).
+  - Check `phase3/PeerProtocol.hpp` signatures you will reuse (`build_handshake`, `parse_handshake`, `encode_message`, `decode_message`, `BitField`, `make_peer_id`, `kMaxMessageLength`, `kMaxBlockSize`, `MsgId`, `WireMessage`).
+
+- [ ] **2. Create `phase3/mock_peer.hpp` (header-only, loopback only)**
+  - `MockPeerConfig` struct:
+    - `enum class HandshakeMode { Valid, WrongProtocol, WrongInfoHash, Silent } handshake = HandshakeMode::Valid;`
+    - `bool choke_then_unchoke_on_first_request = false;`
+    - `int corrupt_piece_index = -1;`
+    - `uint64_t piece_length = 0;`
+    - `std::vector<std::vector<std::byte>> pieces;`
+    - `enum class Misbehavior { None, OversizedPrefix } misbehavior = Misbehavior::None;`
+    - `bool inject_keepalive_before_piece = false;`
+  - `class mock_peer`:
+    - Bind `127.0.0.1:0`, run server in background thread, expose `uint16_t port() const` and `size_t request_count() const` (`std::atomic<size_t>`).
+    - **Destructor:** close **both** the acceptor AND the currently-accepted socket before calling `join()` (so `Silent` mode cannot hang `read_some()`).
+    - **Thread safety:** catch all exceptions per connection, close socket, continue/exit cleanly.
+    - Per connection: read/validate client's 68-byte handshake (protocol string must match). Respond per `HandshakeMode` (`Silent` = keep open, send nothing).
+    - If `misbehavior == OversizedPrefix`: send 4-byte BE `0x7FFFFFFF` and stop.
+    - Otherwise send all-have `BitField` + `Unchoke` (or `Choke` first if `choke_then_unchoke_on_first_request`).
+    - Loop reading frames: ignore keep-alives/`Cancel`. On `Request`: increment `request_count()`, send `Unchoke` first if configured & first request, send `00 00 00 00` keep-alive before `Piece` if `inject_keepalive_before_piece`, slice `pieces[index]` at offset (flip 1 byte if `corrupt_piece_index` matches), send `Piece`.
+
+- [ ] **3. Create `phase3/PeerConnection.hpp` — Part A: Config & Security**
+  - `PeerConfig { std::chrono::milliseconds timeout{5000}; bool allow_private_peers = false; std::vector<std::string> local_ips{}; uint16_t listen_port = 0; };`
+  - `static bool is_private_or_loopback(const std::string& ip)`:
+    - Parse with `boost::asio::ip::make_address`; non-literal/unparseable → `true`.
+    - If `is_v4_mapped()`, unwrap to IPv4 first.
+    - Reject IPv4: `127/8`, `0/8`, `10/8`, `172.16/12`, `192.168/16`, `169.254/16`.
+    - Reject IPv6: `::1`, `fc00::/7`, `fe80::/10`.
+  - `static bool is_self_connect(const std::string& ip, uint16_t port, const std::vector<std::string>& local_ips, uint16_t listen_port)`: reject exact `(ip ∈ local_ips, port == listen_port)` when `listen_port != 0`.
+  - `inline std::vector<std::string> collect_local_ips()`: `getifaddrs` on Linux, empty elsewhere.
+
+- [ ] **4. Finish `phase3/PeerConnection.hpp` — Part B: Socket & Protocol API**
+  - Add a header comment noting `phase2/HttpTransport.hpp` as the deadline reference (`poll(2)` on unix, Asio timers elsewhere).
+  - RAII socket close in destructor.
+  - `connect(ip, port)`: run both security checks **before opening any socket** (distinct `#<6-hex>` codes). Loopback MUST work when `allow_private_peers == true`. TCP-connect with deadline.
+  - `handshake(info_hash)`: send `build_handshake(info_hash, make_peer_id())`, read 68 bytes under timeout, validate via `parse_handshake`, store & expose `remote_peer_id()`.
+  - `receive_message()`: read 4-byte BE prefix under timeout; `0` → `std::nullopt`; **reject `length > kMaxMessageLength` immediately BEFORE allocating any payload buffer** (`#<6-hex>` + close); read `length` bytes under timeout and call `decode_message`.
+  - `send_message(MsgId, std::span<const std::byte>)` + typed helpers: `send_choke()`, `send_unchoke()`, `send_interested(bool)`, `send_have(uint32_t)`, `send_bitfield(const BitField&)`, `send_request(index, offset, length)` (reject `length == 0 || length > kMaxBlockSize`, `#<6-hex>`), `send_piece(...)`, `send_cancel(...)`.
+  - **Checkpoint:** run `python3 check_hex_codes.py` and fix any collisions before writing tests.
+
+- [ ] **5. Create `phase3/test_PeerConnection.cpp` (Boost.Test, `BOOST_TEST_MODULE`)**
+  - If asserting `#<6-hex>` codes, build expected string as `std::string("#") + "abcdef"` to satisfy `check_hex_codes.py`.
+  - Test 1 (Security): default config rejects `127.0.0.1:<mock port>` without touching network; `allow_private_peers = true` connects; pure-function checks for `is_private_or_loopback` (all ranges, `::ffff:127.0.0.1`, `::ffff:10.0.0.1`, `0.0.0.0`, `169.254.0.1`, `8.8.8.8` -> false, hostname -> true); `is_self_connect`; `collect_local_ips()` contains `"127.0.0.1"`.
+  - Test 2 (Handshake): `Valid` (check `remote_peer_id()`), `WrongInfoHash`, `WrongProtocol`, `Silent` (short ~500 ms timeout).
+  - Test 3 (Messages): zero bitfield + interested → all-have bitfield + unchoke; `send_request` → matching `Piece`; `inject_keepalive_before_piece = true` → `std::nullopt` doesn't break loop; `Misbehavior::OversizedPrefix` (`0x7FFFFFFF`) → rejected before allocation, ASan-clean.
+  - Test 4 (Choke): `choke_then_unchoke_on_first_request = true` → `Choke`, then after first request `Unchoke` + `Piece`.
+
+- [ ] **6. Wire build, verify, and commit**
+  - Add `test_PeerConnection` to `TORRENTTOP_TARGETS` in `CMakeLists.txt` (link `Boost::unit_test_framework`, ctest `WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase3`).
+  - Append matching `timeout 120s` run block in `check.sh`.
+  - Run `python3 check_hex_codes.py`
+  - Run `cmake -S . -B build && cmake --build build -j`
+  - Run `ctest --test-dir build` (expect 6/6 pass)
+  - Run `bash check.sh` (must pass end-to-end, ASan-clean, no hangs)
+  - Commit ONLY Step 3 files (NO `git add -A`, NO push):
+    `git add phase3/mock_peer.hpp phase3/PeerConnection.hpp phase3/test_PeerConnection.cpp CMakeLists.txt check.sh && git commit -m "Phase 3 step 3: PeerConnection with peer filtering and self-connect prevention"`
+</prompt>
+
+<prompt>
+You are implementing **Step 3 of Phase 3** (`phase3/mock_peer.hpp`, `phase3/PeerConnection.hpp`, `phase3/test_PeerConnection.cpp`).
+
+Work through the checklist below **one item at a time**. Complete and verify each sub-task before moving to the next. Do NOT modify `phase1/`, `phase2/`, `TorrentInfo.hpp`, `PeerProtocol.hpp`, their tests, or `README.md`. Do NOT start Step 4.
+
+### Task Checklist
+
+- [ ] **1. Inspect reference files (read-only)**
+  - Read `phase2/local_test_server.hpp` (for the loopback server thread pattern).
+  - Read `phase2/HttpTransport.hpp` (for the `poll(2)` deadline pattern on unix / Asio timers elsewhere).
+  - Check `phase3/PeerProtocol.hpp` signatures you will reuse (`build_handshake`, `parse_handshake`, `encode_message`, `decode_message`, `BitField`, `make_peer_id`, `kMaxMessageLength`, `kMaxBlockSize`, `MsgId`, `WireMessage`).
+
+- [ ] **2. Create `phase3/mock_peer.hpp` (header-only, loopback only)**
+  - `MockPeerConfig` struct:
+    - `enum class HandshakeMode { Valid, WrongProtocol, WrongInfoHash, Silent } handshake = HandshakeMode::Valid;`
+    - `bool choke_then_unchoke_on_first_request = false;`
+    - `int corrupt_piece_index = -1;`
+    - `uint64_t piece_length = 0;`
+    - `std::vector<std::vector<std::byte>> pieces;`
+    - `enum class Misbehavior { None, OversizedPrefix } misbehavior = Misbehavior::None;`
+    - `bool inject_keepalive_before_piece = false;`
+  - `class mock_peer`:
+    - Bind `127.0.0.1:0`, run server in background thread, expose `uint16_t port() const` and `size_t request_count() const` (`std::atomic<size_t>`).
+    - **Destructor:** close **both** the acceptor AND the currently-accepted socket before calling `join()` (so `Silent` mode cannot hang `read_some()`).
+    - **Thread safety:** catch all exceptions per connection, close socket, continue/exit cleanly.
+    - Per connection: read/validate client's 68-byte handshake (protocol string must match). Respond per `HandshakeMode` (`Silent` = keep open, send nothing).
+    - If `misbehavior == OversizedPrefix`: send 4-byte BE `0x7FFFFFFF` and stop.
+    - Otherwise send all-have `BitField` + `Unchoke` (or `Choke` first if `choke_then_unchoke_on_first_request`).
+    - Loop reading frames: ignore keep-alives/`Cancel`. On `Request`: increment `request_count()`, send `Unchoke` first if configured & first request, send `00 00 00 00` keep-alive before `Piece` if `inject_keepalive_before_piece`, slice `pieces[index]` at offset (flip 1 byte if `corrupt_piece_index` matches), send `Piece`.
+</prompt>
+
+Qwen could not complete the task, switching to gemma-4-12b-qat, since it is much more efficient with tokens and doesn't get stuck in a very deep rabbithole like Qwen. Gemma at least understands that it has to make a TODO list. 
+
 <prompt>
 You are implementing **Step 3 of Phase 3** (`phase3/mock_peer.hpp`, `phase3/PeerConnection.hpp`, `phase3/test_PeerConnection.cpp`).
 
