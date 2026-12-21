@@ -4,12 +4,16 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <boost/asio.hpp>
 
@@ -66,11 +70,14 @@ class mock_peer
 			m_acceptor.close(ec);
 
 			{
+				// Shut down (not close) the active socket's fd so a parked
+				// read_some() in the serve thread wakes up; the serve thread
+				// itself closes the socket, so the fd is never double-closed.
 				std::lock_guard<std::mutex> lock(m_socket_mutex);
 
-				if (m_active_socket != nullptr)
+				if (m_active_fd >= 0)
 				{
-					m_active_socket->close(ec);
+					::shutdown(m_active_fd, SHUT_RDWR);
 				}
 			}
 
@@ -94,36 +101,46 @@ class mock_peer
 		}
 
 	private:
-		void set_active_socket(boost::asio::ip::tcp::socket* sock)
+		void set_active_fd(int fd)
 		{
 			std::lock_guard<std::mutex> lock(m_socket_mutex);
-			m_active_socket = sock;
+			m_active_fd = fd;
 		}
 
-		void clear_active_socket(boost::asio::ip::tcp::socket* sock)
+		void clear_active_fd()
 		{
 			std::lock_guard<std::mutex> lock(m_socket_mutex);
-
-			if (m_active_socket == sock)
-			{
-				m_active_socket = nullptr;
-			}
+			m_active_fd = -1;
 		}
 
 		void serve()
 		{
+			// Non-blocking accept: a blocking accept() is not reliably woken by
+			// acceptor.close() from another thread on Linux (the thread stays
+			// parked in inet_csk_accept), so poll with a short sleep instead and
+			// observe m_stop promptly. The destructor still closes the acceptor
+			// and the active socket as a backstop.
+			boost::system::error_code ec;
+			m_acceptor.non_blocking(true, ec);
+
 			while (!m_stop.load())
 			{
 				boost::asio::ip::tcp::socket socket(m_io);
-				boost::system::error_code ec;
-				m_acceptor.accept(socket, ec);
+				boost::system::error_code accept_ec;
+				m_acceptor.accept(socket, accept_ec);
 
-				if (ec || m_stop.load())
+				if (accept_ec == boost::asio::error::would_block || accept_ec == boost::asio::error::try_again)
+				{
+					std::this_thread::sleep_for(std::chrono::milliseconds(5));
+					continue;
+				}
+
+				if (accept_ec || m_stop.load())
 				{
 					break;
 				}
 
-				set_active_socket(&socket);
+				set_active_fd(socket.native_handle());
 
 				try
 				{
@@ -136,7 +153,7 @@ class mock_peer
 
 				boost::system::error_code close_ec;
 				socket.close(close_ec);
-				clear_active_socket(&socket);
+				clear_active_fd();
 			}
 		}
 
@@ -163,7 +180,7 @@ class mock_peer
 			return true;
 		}
 
-		void handle_connection(boost::asio::ip::tcp::socket& socket)
+		void handle_connection(boost::asio::ip::tcp::socket & socket)
 		{
 			std::array<std::byte, kHandshakeLength> client_hs{};
 			boost::asio::read(socket, boost::asio::buffer(client_hs));
@@ -366,7 +383,10 @@ class mock_peer
 		std::atomic<bool> m_stop{false};
 		std::atomic<size_t> m_request_count{0};
 		std::mutex m_socket_mutex;
-		boost::asio::ip::tcp::socket* m_active_socket = nullptr;
+		// Native fd of the currently handled socket, kept only so the
+		// destructor can shutdown() it and unblock a parked read_some()
+		// before join(). The serve thread closes the socket itself.
+		int m_active_fd = -1;
 		std::thread m_thread;
 };
 

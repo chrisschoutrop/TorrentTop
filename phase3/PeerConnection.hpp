@@ -15,13 +15,13 @@
 
 #if defined(__unix__) || defined(__APPLE__)
 #include <poll.h>
+#include <sys/socket.h>
 #endif
 
 #if defined(__linux__)
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>
-#include <sys/socket.h>
 #endif
 
 #include "PeerProtocol.hpp"
@@ -49,7 +49,7 @@ inline std::vector<std::string> collect_local_ips()
 		return ips;
 	}
 
-	for (struct ifaddrs* ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next)
+	for (struct ifaddrs * ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next)
 	{
 		if (ifa->ifa_addr == nullptr)
 		{
@@ -60,7 +60,7 @@ inline std::vector<std::string> collect_local_ips()
 
 		if (family == AF_INET)
 		{
-			char host[INET_ADDRSTRLEN]{};
+			char host[INET_ADDRSTRLEN] {};
 			const auto* sa_in = reinterpret_cast<const struct sockaddr_in*>(ifa->ifa_addr);
 
 			if (::inet_ntop(AF_INET, &sa_in->sin_addr, host, sizeof(host)) != nullptr)
@@ -70,7 +70,7 @@ inline std::vector<std::string> collect_local_ips()
 		}
 		else if (family == AF_INET6)
 		{
-			char host[INET6_ADDRSTRLEN]{};
+			char host[INET6_ADDRSTRLEN] {};
 			const auto* sa_in6 = reinterpret_cast<const struct sockaddr_in6*>(ifa->ifa_addr);
 
 			if (::inet_ntop(AF_INET6, &sa_in6->sin6_addr, host, sizeof(host)) != nullptr)
@@ -156,15 +156,10 @@ class PeerConnection
 				return false;
 			}
 
-			for (const std::string& local_ip : local_ips)
+			return std::any_of(local_ips.begin(), local_ips.end(), [&ip](const std::string & local_ip)
 			{
-				if (local_ip == ip)
-				{
-					return true;
-				}
-			}
-
-			return false;
+				return local_ip == ip;
+			});
 		}
 
 		void connect(const std::string& ip, uint16_t port)
@@ -359,7 +354,7 @@ class PeerConnection
 		void wait_for_fd(short events, const char* timeout_err)
 		{
 			const int fd = m_socket.native_handle();
-			struct pollfd pfd{};
+			struct pollfd pfd {};
 			pfd.fd = fd;
 			pfd.events = events;
 
@@ -395,10 +390,10 @@ class PeerConnection
 			if (ec == boost::asio::error::in_progress || ec == boost::asio::error::would_block)
 			{
 				wait_for_fd(POLLOUT, "#8c1e5f: peer TCP connect timed out");
-				boost::asio::socket_base::error opt;
-				m_socket.get_option(opt, ec);
+				int so_error = 0;
+				socklen_t opt_len = sizeof(so_error);
 
-				if (ec || opt.value() != 0)
+				if (::getsockopt(m_socket.native_handle(), SOL_SOCKET, SO_ERROR, &so_error, &opt_len) != 0 || so_error != 0)
 				{
 					close();
 					throw std::runtime_error("#9d2f6a: peer TCP connect failed");
@@ -407,7 +402,7 @@ class PeerConnection
 			else if (ec)
 			{
 				close();
-				throw std::runtime_error("#9d2f6a: peer TCP connect failed");
+				throw std::runtime_error("#c1b676: peer TCP connect failed");
 			}
 
 			m_socket.non_blocking(false, ec);
@@ -459,7 +454,7 @@ class PeerConnection
 			boost::asio::steady_timer timer(m_io, m_config.timeout);
 			bool timed_out = false;
 
-			timer.async_wait([&](const boost::system::error_code& ec)
+			timer.async_wait([&](const boost::system::error_code & ec)
 			{
 				if (!ec)
 				{
@@ -468,7 +463,7 @@ class PeerConnection
 				}
 			});
 
-			m_socket.async_connect(endpoint, [&](const boost::system::error_code& ec)
+			m_socket.async_connect(endpoint, [&](const boost::system::error_code & ec)
 			{
 				connect_ec = ec;
 				timer.cancel();
@@ -479,13 +474,13 @@ class PeerConnection
 
 			if (timed_out)
 			{
-				throw std::runtime_error("#8c1e5f: peer TCP connect timed out");
+				throw std::runtime_error("#c6e073: peer TCP connect timed out");
 			}
 
 			if (connect_ec)
 			{
 				close();
-				throw std::runtime_error("#9d2f6a: peer TCP connect failed");
+				throw std::runtime_error("#bbf9c6: peer TCP connect failed");
 			}
 		}
 
@@ -495,7 +490,7 @@ class PeerConnection
 			boost::asio::steady_timer timer(m_io, m_config.timeout);
 			bool timed_out = false;
 
-			timer.async_wait([&](const boost::system::error_code& ec)
+			timer.async_wait([&](const boost::system::error_code & ec)
 			{
 				if (!ec)
 				{
@@ -505,24 +500,24 @@ class PeerConnection
 			});
 
 			boost::asio::async_read(m_socket, boost::asio::buffer(dst.data(), dst.size()),
-				[&](const boost::system::error_code& ec, size_t)
-				{
-					io_ec = ec;
-					timer.cancel();
-				});
+			                        [&](const boost::system::error_code & ec, size_t)
+			{
+				io_ec = ec;
+				timer.cancel();
+			});
 
 			m_io.restart();
 			m_io.run();
 
 			if (timed_out)
 			{
-				throw std::runtime_error("#a13e7b: peer read timed out");
+				throw std::runtime_error("#4a5113: peer read timed out");
 			}
 
 			if (io_ec)
 			{
 				close();
-				throw std::runtime_error("#b24f8c: peer connection closed during read");
+				throw std::runtime_error("#ff1291: peer connection closed during read");
 			}
 		}
 
@@ -532,7 +527,7 @@ class PeerConnection
 			boost::asio::steady_timer timer(m_io, m_config.timeout);
 			bool timed_out = false;
 
-			timer.async_wait([&](const boost::system::error_code& ec)
+			timer.async_wait([&](const boost::system::error_code & ec)
 			{
 				if (!ec)
 				{
@@ -542,24 +537,24 @@ class PeerConnection
 			});
 
 			boost::asio::async_write(m_socket, boost::asio::buffer(src.data(), src.size()),
-				[&](const boost::system::error_code& ec, size_t)
-				{
-					io_ec = ec;
-					timer.cancel();
-				});
+			                         [&](const boost::system::error_code & ec, size_t)
+			{
+				io_ec = ec;
+				timer.cancel();
+			});
 
 			m_io.restart();
 			m_io.run();
 
 			if (timed_out)
 			{
-				throw std::runtime_error("#c35a9d: peer write timed out");
+				throw std::runtime_error("#b18872: peer write timed out");
 			}
 
 			if (io_ec)
 			{
 				close();
-				throw std::runtime_error("#d46b0e: peer connection closed during write");
+				throw std::runtime_error("#59c445: peer connection closed during write");
 			}
 		}
 #endif

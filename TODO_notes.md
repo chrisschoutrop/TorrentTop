@@ -641,3 +641,5 @@ Work through the checklist below **one item at a time**. Complete and verify eac
   - Commit ONLY Step 3 files (NO `git add -A`, NO push):
     `git add phase3/mock_peer.hpp phase3/PeerConnection.hpp phase3/test_PeerConnection.cpp CMakeLists.txt check.sh && git commit -m "Phase 3 step 3: PeerConnection with peer filtering and self-connect prevention"`
 </prompt>
+
+I've asked Gemini to do it, since both Qwen and Gemma couldn't figure it out.

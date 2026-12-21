@@ -51,7 +51,7 @@ else()
     endif()
 endif()
 
-# The 8 regular executables — target names must stay identical to the old binaries.
+# The 11 regular executables — target names must stay identical to the old binaries.
 add_executable(test_BencodeParser phase1/test_BencodeParser.cpp)
 add_executable(exp_sha_hash phase1/exp_sha_hash.cpp)
 add_executable(exp_read_torrent phase1/exp_read_torrent.cpp)
@@ -62,6 +62,7 @@ add_executable(exp_boost_asio phase2/exp_boost_asio.cpp)
 add_executable(exp_announce phase2/exp_announce.cpp)
 add_executable(test_TorrentInfo phase3/test_TorrentInfo.cpp)
 add_executable(test_PeerProtocol phase3/test_PeerProtocol.cpp)
+add_executable(test_PeerConnection phase3/test_PeerConnection.cpp)
 
 set(TORRENTTOP_TARGETS
     test_BencodeParser
@@ -74,6 +75,7 @@ set(TORRENTTOP_TARGETS
     exp_announce
     test_TorrentInfo
     test_PeerProtocol
+    test_PeerConnection
 )
 
 foreach(t IN LISTS TORRENTTOP_TARGETS)
@@ -94,6 +96,7 @@ target_link_libraries(test_HttpTransport PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_TrackerClient PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_TorrentInfo PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_PeerProtocol PRIVATE Boost::unit_test_framework)
+target_link_libraries(test_PeerConnection PRIVATE Boost::unit_test_framework)
 
 # ctest: only the test_* executables. exp_announce hits live network and stays out.
 enable_testing()
@@ -107,6 +110,8 @@ add_test(NAME test_TorrentInfo COMMAND test_TorrentInfo)
 set_tests_properties(test_TorrentInfo PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase3)
 add_test(NAME test_PeerProtocol COMMAND test_PeerProtocol)
 set_tests_properties(test_PeerProtocol PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase3)
+add_test(NAME test_PeerConnection COMMAND test_PeerConnection)
+set_tests_properties(test_PeerConnection PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase3)
 
 # libFuzzer target: separate sanitizer set, must NOT inherit the ASan/UBSan flags above.
 if(TORRENTTOP_BUILD_FUZZERS)
