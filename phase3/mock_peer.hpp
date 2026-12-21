@@ -43,6 +43,9 @@ struct MockPeerConfig
 
 	HandshakeMode handshake = HandshakeMode::Valid;
 	bool choke_then_unchoke_on_first_request = false;
+	// When >= 0, send one Have for this (possibly out-of-range) piece
+	// index right after the Bitfield, before the initial Choke/Unchoke.
+	int spurious_have_index = -1;
 	int corrupt_piece_index = -1;
 	// Unused by the mock (pieces are served from `pieces` directly); kept
 	// because test_PeerConnection.cpp sets it for parity with TorrentInfo.
@@ -265,6 +268,14 @@ class mock_peer
 
 			const std::vector<std::byte> bf_frame = encode_message(MsgId::Bitfield, bf.to_bytes());
 			boost::asio::write(socket, boost::asio::buffer(bf_frame));
+
+			if (m_config.spurious_have_index >= 0)
+			{
+				std::vector<std::byte> have_payload;
+				peer_protocol_detail::append_be32(have_payload, static_cast<uint32_t>(m_config.spurious_have_index));
+				const std::vector<std::byte> have_frame = encode_message(MsgId::Have, have_payload);
+				boost::asio::write(socket, boost::asio::buffer(have_frame));
+			}
 
 			bool choked = m_config.choke_then_unchoke_on_first_request;
 

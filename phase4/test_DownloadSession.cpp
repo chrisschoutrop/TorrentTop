@@ -35,7 +35,8 @@ class test_DownloadSession
 
 			~TempDir()
 			{
-				fs::remove_all(path);
+				std::error_code ec;
+				fs::remove_all(path, ec);
 			}
 		};
 
@@ -308,6 +309,27 @@ class test_DownloadSession
 			BOOST_CHECK_EQUAL(fresh_peer.request_count(), static_cast<size_t>(0));
 		}
 
+		static void test_out_of_range_have_ignored()
+		{
+			TempDir dir("spurious_have");
+			const std::vector<std::byte> content = make_content(90000);
+			const TorrentInfo info = build_single_file_torrent(content, 32768, "download.bin");
+
+			MockPeerConfig mock_cfg;
+			mock_cfg.pieces = split_pieces(content, 32768);
+			// Piece count is 3: a Have for index 99 is out of range and
+			// must be ignored, not throw from BitField::set_bit.
+			mock_cfg.spurious_have_index = 99;
+			mock_peer peer(mock_cfg);
+
+			DownloadSession session(info, dir.path, make_config());
+			session.download_from_peer("127.0.0.1", peer.port());
+
+			BOOST_CHECK(session.is_complete());
+			const std::vector<std::byte> on_disk = read_file(dir.path / "download.bin");
+			BOOST_CHECK(std::equal(on_disk.begin(), on_disk.end(), content.begin()));
+		}
+
 		static void test_download_from_peers_empty()
 		{
 			TempDir dir("empty_peers");
@@ -342,6 +364,11 @@ BOOST_AUTO_TEST_CASE(test_corrupt_only_peer_throws)
 BOOST_AUTO_TEST_CASE(test_resume)
 {
 	test_DownloadSession::test_resume();
+}
+
+BOOST_AUTO_TEST_CASE(test_out_of_range_have_ignored)
+{
+	test_DownloadSession::test_out_of_range_have_ignored();
 }
 
 BOOST_AUTO_TEST_CASE(test_download_from_peers_empty)

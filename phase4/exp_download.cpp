@@ -153,7 +153,8 @@ struct TempDir
 
 	~TempDir()
 	{
-		fs::remove_all(path);
+		std::error_code ec;
+		fs::remove_all(path, ec);
 	}
 };
 }

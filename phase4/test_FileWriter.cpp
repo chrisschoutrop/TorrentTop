@@ -67,12 +67,17 @@ class test_FileWriter
 				info.total_size += file.length;
 			}
 
-			for (size_t offset = 0; offset < content.size(); offset += static_cast<size_t>(piece_length))
+			// Guarded: a zero piece_length (used by the constructor-reject
+			// test) would otherwise never advance the offset.
+			if (piece_length > 0)
 			{
-				const size_t remaining = content.size() - offset;
-				const size_t piece_size = std::min(static_cast<size_t>(piece_length), remaining);
-				const std::array<std::byte, 20> hash = compute_info_hash(std::span<const std::byte>(content).subspan(offset, piece_size));
-				info.pieces.insert(info.pieces.end(), hash.begin(), hash.end());
+				for (size_t offset = 0; offset < content.size(); offset += static_cast<size_t>(piece_length))
+				{
+					const size_t remaining = content.size() - offset;
+					const size_t piece_size = std::min(static_cast<size_t>(piece_length), remaining);
+					const std::array<std::byte, 20> hash = compute_info_hash(std::span<const std::byte>(content).subspan(offset, piece_size));
+					info.pieces.insert(info.pieces.end(), hash.begin(), hash.end());
+				}
 			}
 
 			return info;
@@ -197,6 +202,35 @@ class test_FileWriter
 
 			TorrentInfo empty_files = make_info(content, 512, {}, false);
 			BOOST_CHECK_THROW(FileWriter(empty_files, dir.path), std::invalid_argument);
+
+			TorrentInfo zero_piece_length = make_info(content, 0, {TorrentFile{{"data.bin"}, 100}}, false);
+			BOOST_CHECK_THROW(FileWriter(zero_piece_length, dir.path), std::invalid_argument);
+		}
+
+		static void test_constructor_does_not_truncate_existing_data()
+		{
+			TempDir dir("no_truncate");
+			const std::vector<std::byte> content = make_content(1200);
+			TorrentInfo info = make_info(content, 512, {TorrentFile{{"data.bin"}, 1200}}, false);
+			info.name = "data.bin";
+
+			{
+				FileWriter writer(info, dir.path);
+				write_all_pieces(writer, info, content);
+			}
+
+			// Reconstructing on the same directory must not truncate the
+			// already-written data: the resume scan must still see every
+			// piece as present.
+			FileWriter resumed(info, dir.path);
+			BOOST_CHECK(read_file(dir.path / "data.bin") == content);
+
+			const BitField scanned = resumed.scan_existing();
+
+			for (size_t i = 0; i < scanned.size(); ++i)
+			{
+				BOOST_CHECK(scanned.get_bit(i));
+			}
 		}
 
 		static void test_scan_existing()
@@ -280,6 +314,11 @@ BOOST_AUTO_TEST_CASE(test_write_piece_errors)
 BOOST_AUTO_TEST_CASE(test_constructor_rejects)
 {
 	test_FileWriter::test_constructor_rejects();
+}
+
+BOOST_AUTO_TEST_CASE(test_constructor_does_not_truncate_existing_data)
+{
+	test_FileWriter::test_constructor_does_not_truncate_existing_data();
 }
 
 BOOST_AUTO_TEST_CASE(test_scan_existing)

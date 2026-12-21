@@ -681,3 +681,62 @@ Apply the following targeted fixes to `PeerConnection.hpp` and `mock_peer.hpp`. 
 <prompt>
 Implement step 4 from phase 3 from plan_phase3.md.
 </prompt>
+
+<prompt>
+Please apply the following review findings and improvements to the Phase 4 codebase (`FileWriter.hpp`, `PiecePicker.hpp`, `DownloadSession.hpp`, `exp_download.cpp`, and the unit tests). Keep existing style conventions (left-aligned references, explicit loops, `#xxxxxx` error codes, minimal dependencies, header-only design). Run the full build and test suite after each logical change.
+
+### 1. `DownloadSession.hpp`
+
+* **Validate `Have` message piece index before calling `set_bit()`**
+  * In all three `case MsgId::Have:` blocks (waiting for bitfield, waiting for unchoke, and draining for a `Piece`), `peer_protocol_detail::read_be32(msg->payload)` is passed straight to `peer_bf.set_bit(...)` without checking bounds against `m_info.piece_count()`. A malicious or buggy peer sending an out-of-range `Have` index will trigger an unhandled exception or UB depending on `BitField::set_bit`. Guard with `if (index < m_info.piece_count())` (or ignore out-of-range indices).
+* **Handle `Bitfield` arriving after the initial loop or missing `Bitfield` (protocol edge case)**
+  * Currently `while (!got_bitfield)` blocks indefinitely if a peer never sends a `Bitfield` (in BitTorrent, a peer with zero pieces is allowed to omit `Bitfield`, and peers can send `Have` messages instead). Consider whether you want to keep requiring `Bitfield` for Phase 4; if not, handle `Unchoke` / `Have` without stalling forever. If requiring `Bitfield` is intentional for the current mock peer, document that explicitly in a comment above the loop.
+* **Do not ignore `choked` state while mid-piece**
+  * Inside the `for (uint64_t offset = 0; offset < piece_size; offset += kBlockSize)` loop, receiving `MsgId::Choke` updates `choked = true`, which is only checked on the *next* piece. If a peer chokes mid-piece, subsequent `send_request` calls are still sent while choked. Check `if (choked)` before sending the next block request (or break out, call `m_assembler.reset_piece(piece_index)` and `m_picker.mark_failed(piece_index)`).
+* **Avoid `m_picker.set_peer_availability(0, peer_bf)` on every `Have` in a tight loop if unnecessary, and handle `download_from_peers` partial state cleanly**
+  * When `download_from_peer` throws in `download_from_peers`, `m_picker.reset_in_flight()` and `m_picker.clear_peers()` are called, which is good. Also consider calling `m_assembler.reset_piece(...)` for any partially downloaded piece left over from the failed peer so the next peer does not hit `BlockStatus::Duplicate` when re-requesting that piece.
+* **De-duplicate the `MsgId::Choke` / `Unchoke` / `Have` handling**
+  * The same switch cases appear three times in `download_from_peer()`. Extract a small private helper method (e.g., `handle_state_message(const WireMessage& msg, BitField& peer_bf, bool& choked)`) to reduce duplication and ensure the bounds check on `Have` lives in one place.
+
+### 2. `FileWriter.hpp`
+
+* **Check `file_offset` and `length` against `std::streamoff` / `std::streamsize` limits**
+  * In `write_piece()` and `read_piece()`, `file_offset` (`uint64_t`) is cast to `std::streamoff` without verifying it fits in `std::numeric_limits<std::streamoff>::max()`. Add a defensive bounds check in the constructor (or before seeking) so huge offsets cannot silently wrap on 32-bit/signed `streamoff`.
+* **Validate `m_info.piece_length > 0` in the constructor**
+  * Hand-built `TorrentInfo` bypasses `parse_torrent()`. If `info.piece_length == 0`, `m_info.piece_count()` or index math can misbehave. Reject `info.piece_length == 0` with `std::invalid_argument` alongside the other constructor checks.
+* **Validate `info.name` for single-file torrents as well (or document why not)**
+  * For multi-file torrents, `validate_component(info.name)` is called; for single-file torrents, `files[0].path` is validated and `info.name` is unused. That is fine, just make sure it matches `TorrentInfo`'s contract.
+* **Check `std::filesystem::exists(entry.path, ec)` error code**
+  * In `create_and_preallocate()`, `ec` is populated by `std::filesystem::exists(entry.path, ec)` and then overwritten by `resize_file()` without checking `if (ec)`. Check and throw on `ec` after `exists()` so permission errors on parent directories are reported with the right error context.
+* **Guard against `stream.seekp()` failure in `write_piece()`**
+  * `read_piece()` checks `if (!stream)` after `seekg()`, whereas `write_piece()` does not check immediately after `seekp()` (it relies on `!stream.good()` after `write()`). Checking `!stream` or keeping it consistent is slightly cleaner.
+
+### 3. `PiecePicker.hpp`
+
+* **`next_piece()` with `Strategy::RarestFirst` and `Strategy::Sequential` is clean; fix a minor typo in `test_PiecePicker.cpp` comment**
+  * In `test_PiecePicker.cpp` inside `test_random_picks_are_eligible()`, the comment says `// All four picks are distinct:` when the loop only makes 3 picks (`{2, 3, 4}`). Update the comment to `three`.
+* **Optional hardening: `set_peer_availability` with `bf.size() == 0`**
+  * If the first call sets a 0-length `BitField`, `m_piece_count` becomes `0` and `m_in_flight` is empty; subsequent calls with non-zero bitfields throw, which is consistent. If a 0-piece torrent is invalid in your domain, throwing on `bf.size() == 0` is optional.
+
+### 4. Tests & `exp_download.cpp`
+
+* **`test_FileWriter.cpp`**
+  * Add a test verifying that constructing `FileWriter` on an existing directory with already-written data does **not** truncate existing files (resume survival is promised in the `FileWriter` constructor comment).
+  * Add a test for `FileWriter` constructor rejecting `piece_length == 0` (if you add that check).
+* **`test_DownloadSession.cpp`**
+  * Add a test where a peer sends a `Have` message with an out-of-range piece index (if `MockPeerConfig` supports it, or via a minimal check) to verify it is safely ignored.
+  * In `test_corrupt_only_peer_throws`, you assert `peer.request_count() <= 6`. That is accurate; keep it as is.
+* **`exp_download.cpp`**
+  * `TempDir::~TempDir()` calls `fs::remove_all(path)` without an `std::error_code` overload. Because it runs in a destructor, use `std::error_code ec; fs::remove_all(path, ec);` (matching `test_FileWriter.cpp`) to avoid `std::terminate` if cleanup fails during stack unwinding.
+  * Same fix for `TempDir::~TempDir()` in `test_DownloadSession.cpp`.
+
+### Verification
+After making the changes:
+1. Rebuild Phase 4 with warnings enabled (`-Wall -Wextra -Wpedantic` or project defaults).
+2. Run `test_FileWriter`, `test_PiecePicker`, `test_DownloadSession`, and `exp_download`.
+3. Confirm no regressions and no new static-analysis (`cppcheck`) or formatting (`astyle`) issues.
+<prompt>
+
+<prompt>
+Thoroughly review everything in this project, write your findings to 202612212110_review.md in a way that an AI agent could execute it as a plan.
+</prompt>

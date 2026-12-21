@@ -119,7 +119,7 @@ class test_PiecePicker
 				picked.push_back(*pick);
 			}
 
-			// All four picks are distinct: each was marked in-flight.
+			// All three picks are distinct: each was marked in-flight.
 			for (size_t i = 0; i < picked.size(); ++i)
 			{
 				for (size_t j = i + 1; j < picked.size(); ++j)

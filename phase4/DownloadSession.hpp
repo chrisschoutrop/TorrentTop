@@ -68,7 +68,11 @@ class DownloadSession
 			bool got_bitfield = false;
 
 			// Receive until the peer's BitField arrives, recording choke
-			// state and any Have updates along the way.
+			// state and any Have updates along the way. Requiring a
+			// Bitfield is intentional for Phase 4: the mock peer always
+			// sends one, and a peer with zero pieces (which may legally
+			// omit it) is out of scope here. A peer that never sends one
+			// stalls this loop until PeerConnection's read timeout fires.
 			while (!got_bitfield)
 			{
 				const std::optional<WireMessage> msg = conn.receive_message();
@@ -78,35 +82,14 @@ class DownloadSession
 					continue; // keep-alive
 				}
 
-				switch (msg->id)
-				{
-				case MsgId::Bitfield:
+				if (msg->id == MsgId::Bitfield)
 				{
 					peer_bf = BitField::from_bytes(msg->payload, m_info.piece_count());
 					got_bitfield = true;
-					break;
 				}
-
-				case MsgId::Choke:
-					choked = true;
-					break;
-
-				case MsgId::Unchoke:
-					choked = false;
-					break;
-
-				case MsgId::Have:
+				else
 				{
-					if (msg->payload.size() == static_cast<size_t>(4))
-					{
-						peer_bf.set_bit(peer_protocol_detail::read_be32(msg->payload));
-					}
-
-					break;
-				}
-
-				default:
-					break;
+					handle_state_message(*msg, peer_bf, choked, false);
 				}
 			}
 
@@ -127,31 +110,7 @@ class DownloadSession
 						continue; // keep-alive
 					}
 
-					switch (msg->id)
-					{
-					case MsgId::Unchoke:
-						choked = false;
-						break;
-
-					case MsgId::Choke:
-						choked = true;
-						break;
-
-					case MsgId::Have:
-					{
-						if (msg->payload.size() == static_cast<size_t>(4))
-						{
-							peer_bf.set_bit(peer_protocol_detail::read_be32(msg->payload));
-							m_picker.set_peer_availability(0, peer_bf);
-						}
-
-						break;
-					}
-
-					default:
-						break;
-					}
-
+					handle_state_message(*msg, peer_bf, choked, true);
 					continue;
 				}
 
@@ -164,9 +123,21 @@ class DownloadSession
 
 				const uint32_t piece_index = *pick;
 				const uint64_t piece_size = m_info.piece_size(piece_index);
+				bool aborted = false;
 
-				for (uint64_t offset = 0; offset < piece_size; offset += kBlockSize)
+				for (uint64_t offset = 0; offset < piece_size && !aborted; offset += kBlockSize)
 				{
+					if (choked)
+					{
+						// Choked mid-piece: abandon this attempt so the
+						// outer loop waits for an Unchoke instead of
+						// sending further requests while choked.
+						m_assembler.reset_piece(piece_index);
+						m_picker.mark_failed(piece_index);
+						aborted = true;
+						break;
+					}
+
 					const uint32_t length = static_cast<uint32_t>(std::min<uint64_t>(kBlockSize, piece_size - offset));
 					conn.send_request(piece_index, static_cast<uint32_t>(offset), length);
 
@@ -180,9 +151,7 @@ class DownloadSession
 							continue; // keep-alive
 						}
 
-						switch (msg->id)
-						{
-						case MsgId::Piece:
+						if (msg->id == MsgId::Piece)
 						{
 							PieceArgs args;
 
@@ -204,34 +173,13 @@ class DownloadSession
 							break;
 						}
 
-						case MsgId::Choke:
-							choked = true;
-							break;
-
-						case MsgId::Unchoke:
-							choked = false;
-							break;
-
-						case MsgId::Have:
-						{
-							if (msg->payload.size() == static_cast<size_t>(4))
-							{
-								peer_bf.set_bit(peer_protocol_detail::read_be32(msg->payload));
-								m_picker.set_peer_availability(0, peer_bf);
-							}
-
-							break;
-						}
-
-						default:
-							break;
-						}
-
-						if (msg->id == MsgId::Piece)
-						{
-							break;
-						}
+						handle_state_message(*msg, peer_bf, choked, true);
 					}
+				}
+
+				if (aborted)
+				{
+					continue;
 				}
 
 				if (m_assembler.is_verified(piece_index))
@@ -297,9 +245,21 @@ class DownloadSession
 				catch (const std::exception&)
 				{
 					// A piece left in-flight by the failed attempt must
-					// not stay locked out for the next peer.
+					// not stay locked out for the next peer, and any
+					// partially assembled piece must be reset so the
+					// next peer does not hit BlockStatus::Duplicate
+					// when re-requesting it.
 					m_picker.reset_in_flight();
 					m_picker.clear_peers();
+
+					for (size_t i = 0; i < m_info.piece_count(); ++i)
+					{
+						if (!m_have.get_bit(i))
+						{
+							m_assembler.reset_piece(i);
+						}
+					}
+
 					last_error = std::current_exception();
 				}
 			}
@@ -346,6 +306,50 @@ class DownloadSession
 
 	private:
 		static constexpr uint64_t kBlockSize = 16384;
+
+		// Shared Choke/Unchoke/Have handling for the three receive sites
+		// in download_from_peer(). Have indices outside the torrent's
+		// piece count are ignored (a malicious or buggy peer must not
+		// trigger BitField::set_bit's out_of_range). When update_picker
+		// is true, a valid Have also refreshes the picker's peer
+		// availability; the initial Bitfield loop passes false because
+		// the picker is seeded once from the full Bitfield afterwards.
+		void handle_state_message(const WireMessage& msg, BitField& peer_bf, bool& choked, bool update_picker)
+		{
+			switch (msg.id)
+			{
+			case MsgId::Choke:
+				choked = true;
+				break;
+
+			case MsgId::Unchoke:
+				choked = false;
+				break;
+
+			case MsgId::Have:
+			{
+				if (msg.payload.size() == static_cast<size_t>(4))
+				{
+					const uint32_t index = peer_protocol_detail::read_be32(msg.payload);
+
+					if (static_cast<size_t>(index) < m_info.piece_count())
+					{
+						peer_bf.set_bit(index);
+
+						if (update_picker)
+						{
+							m_picker.set_peer_availability(0, peer_bf);
+						}
+					}
+				}
+
+				break;
+			}
+
+			default:
+				break;
+			}
+		}
 
 		TorrentInfo m_info;
 		FileWriter m_writer;

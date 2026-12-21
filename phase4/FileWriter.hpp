@@ -33,6 +33,11 @@ class FileWriter
 		FileWriter(const TorrentInfo& info, const std::filesystem::path& output_root)
 			: m_info(info), m_output_root(output_root)
 		{
+			if (info.piece_length == 0)
+			{
+				throw std::invalid_argument("#f1a2b4: TorrentInfo piece_length must be positive");
+			}
+
 			if (info.files.empty())
 			{
 				throw std::invalid_argument("#a3b179: TorrentInfo has no files");
@@ -56,6 +61,10 @@ class FileWriter
 			{
 				validate_component(info.name);
 			}
+
+			// Single-file torrents: info.name is unused here (files[0].path
+			// already carries it and was validated above), so it is not
+			// validated again.
 
 			// Resolve on-disk paths and cumulative offsets. Single-file
 			// torrents already carry {name} in files[0].path, so info.name
@@ -131,6 +140,13 @@ class FileWriter
 				const uint64_t sub_end = std::min(piece_end, file_end);
 				const uint64_t file_offset = sub_start - entry.offset;
 				const size_t length = static_cast<size_t>(sub_end - sub_start);
+
+				if (file_offset > static_cast<uint64_t>(std::numeric_limits<std::streamoff>::max()) ||
+				        length > static_cast<size_t>(std::numeric_limits<std::streamsize>::max()))
+				{
+					throw std::runtime_error("#f1a2b5: file offset or length exceeds stream limits");
+				}
+
 				const std::span<const std::byte> sub_data = data.subspan(static_cast<size_t>(sub_start - piece_start), length);
 
 				std::fstream stream(entry.path, std::ios::in | std::ios::out | std::ios::binary);
@@ -141,6 +157,12 @@ class FileWriter
 				}
 
 				stream.seekp(static_cast<std::streamoff>(file_offset));
+
+				if (!stream)
+				{
+					throw std::runtime_error("#f1a2b6: failed to seek in file for writing");
+				}
+
 				stream.write(reinterpret_cast<const char*>(sub_data.data()), static_cast<std::streamsize>(length));
 
 				if (!stream.good())
@@ -220,7 +242,15 @@ class FileWriter
 				}
 			}
 
-			if (!std::filesystem::exists(entry.path, ec))
+			ec.clear();
+			const bool exists = std::filesystem::exists(entry.path, ec);
+
+			if (ec)
+			{
+				throw std::runtime_error("#f1a2b7: failed to check output file existence");
+			}
+
+			if (!exists)
 			{
 				// Append mode creates the file if missing without truncating
 				// an existing one (resume data must survive).
@@ -232,6 +262,7 @@ class FileWriter
 				}
 			}
 
+			ec.clear();
 			std::filesystem::resize_file(entry.path, entry.length, ec);
 
 			if (ec)
@@ -265,6 +296,12 @@ class FileWriter
 				const uint64_t sub_end = std::min(piece_end, file_end);
 				const uint64_t file_offset = sub_start - entry.offset;
 				const size_t length = static_cast<size_t>(sub_end - sub_start);
+
+				if (file_offset > static_cast<uint64_t>(std::numeric_limits<std::streamoff>::max()) ||
+				        length > static_cast<size_t>(std::numeric_limits<std::streamsize>::max()))
+				{
+					return false;
+				}
 
 				std::ifstream stream(entry.path, std::ios::in | std::ios::binary);
 
