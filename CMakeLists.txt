@@ -68,6 +68,7 @@ add_executable(exp_peer phase3/exp_peer.cpp)
 add_executable(test_FileWriter phase4/test_FileWriter.cpp)
 add_executable(test_PiecePicker phase4/test_PiecePicker.cpp)
 add_executable(test_DownloadSession phase4/test_DownloadSession.cpp)
+add_executable(exp_download phase4/exp_download.cpp)
 
 set(TORRENTTOP_TARGETS
     test_BencodeParser
@@ -86,6 +87,7 @@ set(TORRENTTOP_TARGETS
     test_FileWriter
     test_PiecePicker
     test_DownloadSession
+    exp_download
 )
 
 foreach(t IN LISTS TORRENTTOP_TARGETS)

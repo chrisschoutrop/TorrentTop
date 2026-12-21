@@ -135,7 +135,7 @@ class test_DownloadSession
 		}
 
 		static TorrentInfo build_multi_file_torrent(const std::vector<std::byte>& content, uint64_t piece_length, const std::string& name,
-		                                            const std::vector<std::pair<std::vector<std::string>, uint64_t>>& files)
+		        const std::vector<std::pair<std::vector<std::string>, uint64_t >> & files)
 		{
 			std::string info = "d";
 			info += bencode_string("files") + "l";
@@ -215,7 +215,7 @@ class test_DownloadSession
 			const std::vector<std::byte> content = make_content(1000);
 			// Piece length 512: piece 1 spans the 300/700 file boundary.
 			const TorrentInfo info = build_multi_file_torrent(content, 512, "bundle",
-			                                                  {{{"a.bin"}, 300}, {{"b.bin"}, 700}});
+			{{{"a.bin"}, 300}, {{"b.bin"}, 700}});
 
 			MockPeerConfig mock_cfg;
 			mock_cfg.pieces = split_pieces(content, 512);

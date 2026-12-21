@@ -80,33 +80,33 @@ class DownloadSession
 
 				switch (msg->id)
 				{
-					case MsgId::Bitfield:
+				case MsgId::Bitfield:
+				{
+					peer_bf = BitField::from_bytes(msg->payload, m_info.piece_count());
+					got_bitfield = true;
+					break;
+				}
+
+				case MsgId::Choke:
+					choked = true;
+					break;
+
+				case MsgId::Unchoke:
+					choked = false;
+					break;
+
+				case MsgId::Have:
+				{
+					if (msg->payload.size() == static_cast<size_t>(4))
 					{
-						peer_bf = BitField::from_bytes(msg->payload, m_info.piece_count());
-						got_bitfield = true;
-						break;
+						peer_bf.set_bit(peer_protocol_detail::read_be32(msg->payload));
 					}
 
-					case MsgId::Choke:
-						choked = true;
-						break;
+					break;
+				}
 
-					case MsgId::Unchoke:
-						choked = false;
-						break;
-
-					case MsgId::Have:
-					{
-						if (msg->payload.size() == static_cast<size_t>(4))
-						{
-							peer_bf.set_bit(peer_protocol_detail::read_be32(msg->payload));
-						}
-
-						break;
-					}
-
-					default:
-						break;
+				default:
+					break;
 				}
 			}
 
@@ -129,27 +129,27 @@ class DownloadSession
 
 					switch (msg->id)
 					{
-						case MsgId::Unchoke:
-							choked = false;
-							break;
+					case MsgId::Unchoke:
+						choked = false;
+						break;
 
-						case MsgId::Choke:
-							choked = true;
-							break;
+					case MsgId::Choke:
+						choked = true;
+						break;
 
-						case MsgId::Have:
+					case MsgId::Have:
+					{
+						if (msg->payload.size() == static_cast<size_t>(4))
 						{
-							if (msg->payload.size() == static_cast<size_t>(4))
-							{
-								peer_bf.set_bit(peer_protocol_detail::read_be32(msg->payload));
-								m_picker.set_peer_availability(0, peer_bf);
-							}
-
-							break;
+							peer_bf.set_bit(peer_protocol_detail::read_be32(msg->payload));
+							m_picker.set_peer_availability(0, peer_bf);
 						}
 
-						default:
-							break;
+						break;
+					}
+
+					default:
+						break;
 					}
 
 					continue;
@@ -182,49 +182,49 @@ class DownloadSession
 
 						switch (msg->id)
 						{
-							case MsgId::Piece:
+						case MsgId::Piece:
+						{
+							PieceArgs args;
+
+							if (!parse_piece_payload(msg->payload, args))
 							{
-								PieceArgs args;
-
-								if (!parse_piece_payload(msg->payload, args))
-								{
-									throw std::runtime_error("#9cedba: malformed Piece payload");
-								}
-
-								if (args.index != piece_index || args.begin != static_cast<uint32_t>(offset))
-								{
-									throw std::runtime_error("#8b69a0: Piece index/begin does not match request");
-								}
-
-								if (m_assembler.add_block(args.index, args.begin, args.block) != PieceAssembler::BlockStatus::Accepted)
-								{
-									throw std::runtime_error("#ce67da: block rejected by PieceAssembler");
-								}
-
-								break;
+								throw std::runtime_error("#9cedba: malformed Piece payload");
 							}
 
-							case MsgId::Choke:
-								choked = true;
-								break;
-
-							case MsgId::Unchoke:
-								choked = false;
-								break;
-
-							case MsgId::Have:
+							if (args.index != piece_index || args.begin != static_cast<uint32_t>(offset))
 							{
-								if (msg->payload.size() == static_cast<size_t>(4))
-								{
-									peer_bf.set_bit(peer_protocol_detail::read_be32(msg->payload));
-									m_picker.set_peer_availability(0, peer_bf);
-								}
-
-								break;
+								throw std::runtime_error("#8b69a0: Piece index/begin does not match request");
 							}
 
-							default:
-								break;
+							if (m_assembler.add_block(args.index, args.begin, args.block) != PieceAssembler::BlockStatus::Accepted)
+							{
+								throw std::runtime_error("#ce67da: block rejected by PieceAssembler");
+							}
+
+							break;
+						}
+
+						case MsgId::Choke:
+							choked = true;
+							break;
+
+						case MsgId::Unchoke:
+							choked = false;
+							break;
+
+						case MsgId::Have:
+						{
+							if (msg->payload.size() == static_cast<size_t>(4))
+							{
+								peer_bf.set_bit(peer_protocol_detail::read_be32(msg->payload));
+								m_picker.set_peer_availability(0, peer_bf);
+							}
+
+							break;
+						}
+
+						default:
+							break;
 						}
 
 						if (msg->id == MsgId::Piece)
