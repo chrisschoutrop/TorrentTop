@@ -64,6 +64,7 @@ add_executable(test_TorrentInfo phase3/test_TorrentInfo.cpp)
 add_executable(test_PeerProtocol phase3/test_PeerProtocol.cpp)
 add_executable(test_PeerConnection phase3/test_PeerConnection.cpp)
 add_executable(test_PieceAssembler phase3/test_PieceAssembler.cpp)
+add_executable(exp_peer phase3/exp_peer.cpp)
 
 set(TORRENTTOP_TARGETS
     test_BencodeParser
@@ -78,6 +79,7 @@ set(TORRENTTOP_TARGETS
     test_PeerProtocol
     test_PeerConnection
     test_PieceAssembler
+    exp_peer
 )
 
 foreach(t IN LISTS TORRENTTOP_TARGETS)
