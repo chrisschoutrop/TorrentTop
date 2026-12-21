@@ -142,6 +142,10 @@ class test_TorrentInfo
 			BOOST_CHECK_EQUAL(info.total_size, 1640497152u);
 			BOOST_CHECK_EQUAL(info.piece_count(), static_cast<size_t>(3129));
 			BOOST_CHECK_EQUAL(info.name, "archlinux-2026.10.01-x86_64.iso");
+			BOOST_CHECK(!info.is_multi_file);
+			BOOST_REQUIRE_EQUAL(info.files.size(), static_cast<size_t>(1));
+			BOOST_CHECK(info.files[0].path == std::vector<std::string> {"archlinux-2026.10.01-x86_64.iso"});
+			BOOST_CHECK_EQUAL(info.files[0].length, info.total_size);
 
 			// total_size is an exact multiple of piece_length: every piece is full size.
 			BOOST_CHECK_EQUAL(info.piece_size(0), 524288u);
@@ -186,6 +190,10 @@ class test_TorrentInfo
 
 			BOOST_CHECK(info.piece_hash(0) == raw_to_hash(kHash0));
 			BOOST_CHECK(info.piece_hash(1) == raw_to_hash(kHash1));
+			BOOST_CHECK(!info.is_multi_file);
+			BOOST_REQUIRE_EQUAL(info.files.size(), static_cast<size_t>(1));
+			BOOST_CHECK(info.files[0].path == std::vector<std::string> {"test"});
+			BOOST_CHECK_EQUAL(info.files[0].length, 1000u);
 
 			try
 			{
@@ -200,7 +208,12 @@ class test_TorrentInfo
 
 		static void test_synthetic_multi_file()
 		{
-			const std::string info_body = "5:filesld6:lengthi600eed6:lengthi400eee12:piece lengthi512e";
+			// Two entries: a nested path and a zero-length file (valid BEP-3).
+			const std::string info_body =
+			    "5:filesld6:lengthi600e4:pathl3:sub5:a.txtee"
+			    "d6:lengthi0e4:pathl8:.gitkeepee"
+			    "d6:lengthi400e4:pathl5:b.txtee"
+			    "e12:piece lengthi512e";
 			const TorrentInfo info = parse_torrent(make_torrent(info_body, std::string(kHash0) + kHash1));
 
 			// total_size is the sum of the per-file lengths.
@@ -208,6 +221,17 @@ class test_TorrentInfo
 			BOOST_CHECK_EQUAL(info.piece_length, 512u);
 			BOOST_CHECK_EQUAL(info.name, "");
 			BOOST_CHECK_EQUAL(info.piece_count(), static_cast<size_t>(2));
+			BOOST_CHECK(info.is_multi_file);
+			BOOST_REQUIRE_EQUAL(info.files.size(), static_cast<size_t>(3));
+			const std::vector<std::string> expected_first{"sub", "a.txt"};
+			const std::vector<std::string> expected_second{".gitkeep"};
+			const std::vector<std::string> expected_third{"b.txt"};
+			BOOST_CHECK(info.files[0].path == expected_first);
+			BOOST_CHECK_EQUAL(info.files[0].length, 600u);
+			BOOST_CHECK(info.files[1].path == expected_second);
+			BOOST_CHECK_EQUAL(info.files[1].length, 0u);
+			BOOST_CHECK(info.files[2].path == expected_third);
+			BOOST_CHECK_EQUAL(info.files[2].length, 400u);
 		}
 
 		static void test_malformed_inputs()
@@ -228,6 +252,24 @@ class test_TorrentInfo
 
 			// Piece count mismatch: total_size 1000 with piece_length 512 needs 2 hashes, only 1 provided.
 			expect_parse_error(make_torrent("6:lengthi1000e12:piece lengthi512e", kHash0), "d1e2f5");
+
+			// Both "length" and "files" present: ambiguous.
+			expect_parse_error(make_torrent("5:filesld6:lengthi1000eee6:lengthi1000e12:piece lengthi512e", both_hashes), "6ed9b1");
+
+			// "files" entry missing "path".
+			expect_parse_error(make_torrent("5:filesld6:lengthi1000eee12:piece lengthi512e", both_hashes), "f774e5");
+
+			// "path" is an empty list.
+			expect_parse_error(make_torrent("5:filesld6:lengthi1000e4:pathleee12:piece lengthi512e", both_hashes), "596943");
+
+			// "path" component "..".
+			expect_parse_error(make_torrent("5:filesld6:lengthi1000e4:pathl2:..eee12:piece lengthi512e", both_hashes), "b9b5ad");
+
+			// "path" component containing '/'.
+			expect_parse_error(make_torrent("5:filesld6:lengthi1000e4:pathl7:a/b.txteee12:piece lengthi512e", both_hashes), "b9b5ad");
+
+			// Single-file "name" equal to "..".
+			expect_parse_error(make_torrent("6:lengthi1000e4:name2:..12:piece lengthi512e", both_hashes), "1ddf74");
 		}
 };
 
