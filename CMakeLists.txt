@@ -65,6 +65,7 @@ add_executable(test_PeerProtocol phase3/test_PeerProtocol.cpp)
 add_executable(test_PeerConnection phase3/test_PeerConnection.cpp)
 add_executable(test_PieceAssembler phase3/test_PieceAssembler.cpp)
 add_executable(exp_peer phase3/exp_peer.cpp)
+add_executable(test_FileWriter phase4/test_FileWriter.cpp)
 
 set(TORRENTTOP_TARGETS
     test_BencodeParser
@@ -80,6 +81,7 @@ set(TORRENTTOP_TARGETS
     test_PeerConnection
     test_PieceAssembler
     exp_peer
+    test_FileWriter
 )
 
 foreach(t IN LISTS TORRENTTOP_TARGETS)
@@ -102,6 +104,7 @@ target_link_libraries(test_TorrentInfo PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_PeerProtocol PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_PeerConnection PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_PieceAssembler PRIVATE Boost::unit_test_framework)
+target_link_libraries(test_FileWriter PRIVATE Boost::unit_test_framework)
 
 # ctest: only the test_* executables. exp_announce hits live network and stays out.
 enable_testing()
@@ -119,6 +122,8 @@ add_test(NAME test_PeerConnection COMMAND test_PeerConnection)
 set_tests_properties(test_PeerConnection PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase3)
 add_test(NAME test_PieceAssembler COMMAND test_PieceAssembler)
 set_tests_properties(test_PieceAssembler PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase3)
+add_test(NAME test_FileWriter COMMAND test_FileWriter)
+set_tests_properties(test_FileWriter PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase4)
 
 # libFuzzer target: separate sanitizer set, must NOT inherit the ASan/UBSan flags above.
 if(TORRENTTOP_BUILD_FUZZERS)

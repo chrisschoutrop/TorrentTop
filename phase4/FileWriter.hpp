@@ -1,0 +1,295 @@
+#ifndef FILE_WRITER_HPP
+#define FILE_WRITER_HPP
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include "../phase3/PeerProtocol.hpp"
+#include "../phase3/TorrentInfo.hpp"
+
+// Writes verified pieces to disk according to a TorrentInfo file list and
+// scans the output tree for resume. Header-only, open-per-operation: no
+// persistent file handles, no flush() method. write_piece() is synchronous:
+// data is visible to other processes as soon as it returns.
+class FileWriter
+{
+	public:
+		// Validates the file list (hand-built TorrentInfo bypasses
+		// parse_torrent(), so validation is repeated here before any
+		// filesystem call), then creates directories and preallocates every
+		// file to its full length. Existing files are never truncated, so
+		// resume data survives construction.
+		FileWriter(const TorrentInfo& info, const std::filesystem::path& output_root)
+			: m_info(info), m_output_root(output_root)
+		{
+			if (info.files.empty())
+			{
+				throw std::invalid_argument("#a3b179: TorrentInfo has no files");
+			}
+
+			// Validate everything before touching the filesystem.
+			for (const TorrentFile& file : info.files)
+			{
+				if (file.path.empty())
+				{
+					throw std::invalid_argument("#1c8031: file entry has an empty path");
+				}
+
+				for (const std::string& component : file.path)
+				{
+					validate_component(component);
+				}
+			}
+
+			if (info.is_multi_file)
+			{
+				validate_component(info.name);
+			}
+
+			// Resolve on-disk paths and cumulative offsets. Single-file
+			// torrents already carry {name} in files[0].path, so info.name
+			// is prepended only for multi-file torrents.
+			uint64_t offset = 0;
+
+			for (const TorrentFile& file : info.files)
+			{
+				std::filesystem::path path = m_output_root;
+
+				if (m_info.is_multi_file)
+				{
+					path /= m_info.name;
+				}
+
+				for (const std::string& component : file.path)
+				{
+					path /= component;
+				}
+
+				m_entries.push_back(Entry{path, offset, file.length});
+
+				if (file.length > std::numeric_limits<uint64_t>::max() - offset)
+				{
+					throw std::invalid_argument("#06671a: file offsets overflow");
+				}
+
+				offset += file.length;
+			}
+
+			for (const Entry& entry : m_entries)
+			{
+				create_and_preallocate(entry);
+			}
+		}
+
+		// Writes one verified piece, mapping its global byte range across
+		// files in torrent order (a piece may span file boundaries).
+		void write_piece(size_t index, std::span<const std::byte> data)
+		{
+			if (index >= m_info.piece_count())
+			{
+				throw std::invalid_argument("#bdd640: write_piece index out of range");
+			}
+
+			const uint64_t piece_size = m_info.piece_size(static_cast<uint64_t>(index));
+
+			if (data.size() != static_cast<size_t>(piece_size))
+			{
+				throw std::invalid_argument("#466852: write_piece data size does not match piece size");
+			}
+
+			const uint64_t piece_start = static_cast<uint64_t>(index) * m_info.piece_length;
+			const uint64_t piece_end = piece_start + piece_size;
+
+			for (const Entry& entry : m_entries)
+			{
+				if (entry.length == 0)
+				{
+					continue;
+				}
+
+				const uint64_t file_end = entry.offset + entry.length;
+
+				if (file_end <= piece_start || entry.offset >= piece_end)
+				{
+					continue;
+				}
+
+				const uint64_t sub_start = std::max(piece_start, entry.offset);
+				const uint64_t sub_end = std::min(piece_end, file_end);
+				const uint64_t file_offset = sub_start - entry.offset;
+				const size_t length = static_cast<size_t>(sub_end - sub_start);
+				const std::span<const std::byte> sub_data = data.subspan(static_cast<size_t>(sub_start - piece_start), length);
+
+				std::fstream stream(entry.path, std::ios::in | std::ios::out | std::ios::binary);
+
+				if (!stream)
+				{
+					throw std::runtime_error("#3eb13b: failed to open file for writing");
+				}
+
+				stream.seekp(static_cast<std::streamoff>(file_offset));
+				stream.write(reinterpret_cast<const char*>(sub_data.data()), static_cast<std::streamsize>(length));
+
+				if (!stream.good())
+				{
+					throw std::runtime_error("#392456: failed to write piece data");
+				}
+
+				stream.flush();
+
+				if (!stream.good())
+				{
+					throw std::runtime_error("#2aaf27: failed to flush piece data");
+				}
+			}
+		}
+
+		// Returns a BitField of pieces whose bytes on disk hash to the
+		// expected SHA-1. Missing, short, or unreadable files mark pieces
+		// absent; never throws for missing/corrupt files.
+		BitField scan_existing()
+		{
+			BitField result(m_info.piece_count());
+
+			for (size_t index = 0; index < m_info.piece_count(); ++index)
+			{
+				const uint64_t piece_size = m_info.piece_size(static_cast<uint64_t>(index));
+
+				if (piece_size == 0)
+				{
+					continue;
+				}
+
+				std::vector<std::byte> buffer(static_cast<size_t>(piece_size));
+
+				if (!read_piece(index, buffer))
+				{
+					continue;
+				}
+
+				if (compute_info_hash(buffer) == m_info.piece_hash(index))
+				{
+					result.set_bit(index);
+				}
+			}
+
+			return result;
+		}
+
+	private:
+		struct Entry
+		{
+			std::filesystem::path path;
+			uint64_t offset = 0;
+			uint64_t length = 0;
+		};
+
+		static void validate_component(const std::string& component)
+		{
+			if (component.empty() || component == "." || component == ".." || component.find('/') != std::string::npos || component.find('\\') != std::string::npos || component.find('\0') != std::string::npos)
+			{
+				throw std::invalid_argument("#23b8c1: invalid path component");
+			}
+		}
+
+		void create_and_preallocate(const Entry& entry)
+		{
+			std::error_code ec;
+			const std::filesystem::path parent = entry.path.parent_path();
+
+			if (!parent.empty())
+			{
+				std::filesystem::create_directories(parent, ec);
+
+				if (ec)
+				{
+					throw std::runtime_error("#09de88: failed to create output directory");
+				}
+			}
+
+			if (!std::filesystem::exists(entry.path, ec))
+			{
+				// Append mode creates the file if missing without truncating
+				// an existing one (resume data must survive).
+				std::ofstream create(entry.path, std::ios::binary | std::ios::app);
+
+				if (!create)
+				{
+					throw std::runtime_error("#a4120e: failed to create output file");
+				}
+			}
+
+			std::filesystem::resize_file(entry.path, entry.length, ec);
+
+			if (ec)
+			{
+				throw std::runtime_error("#34f7ad: failed to preallocate output file");
+			}
+		}
+
+		// Reads the global byte range of one piece into buffer. Returns false
+		// if any overlapping file is missing, short, or unreadable.
+		bool read_piece(size_t index, std::vector<std::byte>& buffer) const
+		{
+			const uint64_t piece_start = static_cast<uint64_t>(index) * m_info.piece_length;
+			const uint64_t piece_end = piece_start + static_cast<uint64_t>(buffer.size());
+
+			for (const Entry& entry : m_entries)
+			{
+				if (entry.length == 0)
+				{
+					continue;
+				}
+
+				const uint64_t file_end = entry.offset + entry.length;
+
+				if (file_end <= piece_start || entry.offset >= piece_end)
+				{
+					continue;
+				}
+
+				const uint64_t sub_start = std::max(piece_start, entry.offset);
+				const uint64_t sub_end = std::min(piece_end, file_end);
+				const uint64_t file_offset = sub_start - entry.offset;
+				const size_t length = static_cast<size_t>(sub_end - sub_start);
+
+				std::ifstream stream(entry.path, std::ios::in | std::ios::binary);
+
+				if (!stream)
+				{
+					return false;
+				}
+
+				stream.seekg(static_cast<std::streamoff>(file_offset));
+
+				if (!stream)
+				{
+					return false;
+				}
+
+				stream.read(reinterpret_cast<char*>(buffer.data() + static_cast<size_t>(sub_start - piece_start)), static_cast<std::streamsize>(length));
+
+				if (!stream)
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		TorrentInfo m_info;
+		std::filesystem::path m_output_root;
+		std::vector<Entry> m_entries;
+};
+
+#endif // FILE_WRITER_HPP
