@@ -3,9 +3,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -129,6 +132,16 @@ class PeerConnection
 					return true; // ::1
 				}
 
+				if (v6.is_unspecified())
+				{
+					return true; // ::
+				}
+
+				if (v6.is_multicast())
+				{
+					return true; // ff00::/8
+				}
+
 				const auto bytes = v6.to_bytes();
 
 				// fc00::/7 (ULA)
@@ -156,14 +169,30 @@ class PeerConnection
 				return false;
 			}
 
-			return std::any_of(local_ips.begin(), local_ips.end(), [&ip](const std::string & local_ip)
+			const std::optional<boost::asio::ip::address> target = normalize_address(ip);
+
+			if (!target.has_value())
 			{
-				return local_ip == ip;
+				return false;
+			}
+
+			return std::any_of(local_ips.begin(), local_ips.end(), [&target](const std::string & local_ip)
+			{
+				const std::optional<boost::asio::ip::address> candidate = normalize_address(local_ip);
+				return candidate.has_value() && *candidate == *target;
 			});
 		}
 
 		void connect(const std::string& ip, uint16_t port)
 		{
+			boost::system::error_code ec;
+			const boost::asio::ip::address addr = boost::asio::ip::make_address(ip, ec);
+
+			if (ec)
+			{
+				throw std::invalid_argument("#3c6f9a: invalid peer IP literal");
+			}
+
 			if (!m_config.allow_private_peers && is_private_or_loopback(ip))
 			{
 				throw std::invalid_argument("#1a4b7c: refusing connection to private or loopback peer");
@@ -172,14 +201,6 @@ class PeerConnection
 			if (is_self_connect(ip, port, m_config.local_ips, m_config.listen_port))
 			{
 				throw std::invalid_argument("#2d5e8f: refusing self-connect to local listen address");
-			}
-
-			boost::system::error_code ec;
-			const boost::asio::ip::address addr = boost::asio::ip::make_address(ip, ec);
-
-			if (ec)
-			{
-				throw std::invalid_argument("#3c6f9a: invalid peer IP literal");
 			}
 
 			close();
@@ -313,6 +334,26 @@ class PeerConnection
 		}
 
 	private:
+		// Parses an IP literal, unwrapping v4-mapped IPv6 addresses to IPv4 so
+		// that e.g. "::ffff:127.0.0.1" and "127.0.0.1" compare equal.
+		static std::optional<boost::asio::ip::address> normalize_address(const std::string& ip)
+		{
+			boost::system::error_code ec;
+			const boost::asio::ip::address addr = boost::asio::ip::make_address(ip, ec);
+
+			if (ec)
+			{
+				return std::nullopt;
+			}
+
+			if (addr.is_v6() && addr.to_v6().is_v4_mapped())
+			{
+				return boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped, addr.to_v6());
+			}
+
+			return addr;
+		}
+
 		static bool is_private_v4(const boost::asio::ip::address_v4& v4)
 		{
 			const uint32_t addr = v4.to_uint();
@@ -347,35 +388,66 @@ class PeerConnection
 				return true; // 169.254.0.0/16 (link-local)
 			}
 
+			if ((addr & 0xFFC00000u) == 0x64400000u)
+			{
+				return true; // 100.64.0.0/10 (CGNAT)
+			}
+
 			return false;
 		}
 
 #if defined(__unix__) || defined(__APPLE__)
-		void wait_for_fd(short events, const char* timeout_err)
+		void wait_for_fd(short events, std::chrono::steady_clock::time_point deadline, const char* timeout_err)
 		{
 			const int fd = m_socket.native_handle();
 			struct pollfd pfd {};
 			pfd.fd = fd;
 			pfd.events = events;
 
-			const auto timeout_ms = std::max<int64_t>(0, m_config.timeout.count());
-			const int rc = ::poll(&pfd, 1, static_cast<int>(timeout_ms));
-
-			if (rc == 0)
+			while (true)
 			{
-				close();
-				throw std::runtime_error(timeout_err);
-			}
+				const auto remaining = deadline - std::chrono::steady_clock::now();
 
-			if (rc < 0)
-			{
-				close();
-				throw std::runtime_error("#6a9c3d: poll() failed on peer socket");
+				if (remaining <= std::chrono::milliseconds(0))
+				{
+					close();
+					throw std::runtime_error(timeout_err);
+				}
+
+				int64_t timeout_ms = std::chrono::duration_cast<std::chrono::milliseconds>(remaining).count();
+
+				if (timeout_ms <= 0)
+				{
+					timeout_ms = 1; // sub-millisecond remainder: poll once briefly
+				}
+
+				timeout_ms = std::clamp<int64_t>(timeout_ms, 0, std::numeric_limits<int>::max());
+				const int rc = ::poll(&pfd, 1, static_cast<int>(timeout_ms));
+
+				if (rc == 0)
+				{
+					close();
+					throw std::runtime_error(timeout_err);
+				}
+
+				if (rc < 0)
+				{
+					if (errno == EINTR)
+					{
+						continue; // retry until the deadline expires
+					}
+
+					close();
+					throw std::runtime_error("#6a9c3d: poll() failed on peer socket");
+				}
+
+				return;
 			}
 		}
 
 		void connect_with_timeout(const boost::asio::ip::tcp::endpoint& endpoint)
 		{
+			const auto deadline = std::chrono::steady_clock::now() + m_config.timeout;
 			boost::system::error_code ec;
 			m_socket.open(endpoint.protocol(), ec);
 
@@ -389,7 +461,7 @@ class PeerConnection
 
 			if (ec == boost::asio::error::in_progress || ec == boost::asio::error::would_block)
 			{
-				wait_for_fd(POLLOUT, "#8c1e5f: peer TCP connect timed out");
+				wait_for_fd(POLLOUT, deadline, "#8c1e5f: peer TCP connect timed out");
 				int so_error = 0;
 				socklen_t opt_len = sizeof(so_error);
 
@@ -405,18 +477,25 @@ class PeerConnection
 				throw std::runtime_error("#c1b676: peer TCP connect failed");
 			}
 
-			m_socket.non_blocking(false, ec);
+			// Socket stays non-blocking so read_exact/write_exact can poll
+			// against the overall operation deadline.
 		}
 
 		void read_exact(std::span<std::byte> dst)
 		{
+			const auto deadline = std::chrono::steady_clock::now() + m_config.timeout;
 			size_t total = 0;
 
 			while (total < dst.size())
 			{
-				wait_for_fd(POLLIN, "#a13e7b: peer read timed out");
+				wait_for_fd(POLLIN, deadline, "#a13e7b: peer read timed out");
 				boost::system::error_code ec;
 				const size_t n = m_socket.read_some(boost::asio::buffer(dst.data() + total, dst.size() - total), ec);
+
+				if (ec == boost::asio::error::would_block || ec == boost::asio::error::try_again)
+				{
+					continue; // spurious wakeup: retry until the deadline expires
+				}
 
 				if (ec || n == 0)
 				{
@@ -430,13 +509,19 @@ class PeerConnection
 
 		void write_exact(std::span<const std::byte> src)
 		{
+			const auto deadline = std::chrono::steady_clock::now() + m_config.timeout;
 			size_t total = 0;
 
 			while (total < src.size())
 			{
-				wait_for_fd(POLLOUT, "#c35a9d: peer write timed out");
+				wait_for_fd(POLLOUT, deadline, "#c35a9d: peer write timed out");
 				boost::system::error_code ec;
 				const size_t n = m_socket.write_some(boost::asio::buffer(src.data() + total, src.size() - total), ec);
+
+				if (ec == boost::asio::error::would_block || ec == boost::asio::error::try_again)
+				{
+					continue; // spurious wakeup: retry until the deadline expires
+				}
 
 				if (ec || n == 0)
 				{

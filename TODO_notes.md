@@ -643,3 +643,38 @@ Work through the checklist below **one item at a time**. Complete and verify eac
 </prompt>
 
 I've asked Gemini to do it, since both Qwen and Gemma couldn't figure it out.
+
+We're now using Muse Glimmer 1.5, that one seems decently capable
+<prompt>
+Apply the following targeted fixes to `PeerConnection.hpp` and `mock_peer.hpp`. Preserve existing code style (tabs, explicit loops, left-aligned references like `Type& var`, `#error_code` exception prefixes) and make minimal, clean edits. Do not alter unrelated logic or public signatures.
+
+### 1. `PeerConnection.hpp`
+1. **Includes:** Add `#include <cerrno>`, `#include <limits>`, and `#include <optional>`.
+2. **Non-blocking I/O for deadlines (Unix):**
+   - In `connect_with_timeout()`, remove `m_socket.non_blocking(false, ec);` so the socket stays non-blocking for subsequent `read_exact` / `write_exact` calls.
+   - In `read_exact()` and `write_exact()` (Unix branch), handle `ec == boost::asio::error::would_block || ec == boost::asio::error::try_again` by continuing the loop rather than closing and throwing.
+3. **Overall operation deadline & `EINTR` handling:**
+   - Update `wait_for_fd()` to take a `std::chrono::steady_clock::time_point deadline` (or compute remaining milliseconds inside the loop).
+   - Clamp `timeout_ms` to `[0, std::numeric_limits<int>::max()]` before casting to `int` for `::poll()`.
+   - If `::poll()` returns `< 0` and `errno == EINTR`, continue retrying until the deadline expires.
+   - Compute `const auto deadline = std::chrono::steady_clock::now() + m_config.timeout;` once at the start of `connect_with_timeout()`, `read_exact()`, and `write_exact()` so slow-drip peers cannot reset the timeout on every byte.
+4. **Validation order in `connect()`:**
+   - Parse `ip` with `boost::asio::ip::make_address(ip, ec)` *first* and throw `#3c6f9a` if invalid, before checking `is_private_or_loopback()` or `is_self_connect()`.
+5. **Address normalization & ranges:**
+   - In `is_self_connect()`, parse both `ip` and each `local_ip` with `boost::asio::ip::make_address` and compare the parsed `address` objects (unwrapping v4-mapped IPv6 addresses to IPv4 on both sides) instead of raw strings.
+   - In `is_private_or_loopback()`, also return `true` for `v6.is_unspecified()`, `v6.is_multicast()`, and in `is_private_v4()` for CGNAT (`100.64.0.0/10`, i.e., `(addr & 0xFFC00000u) == 0x64400000u`).
+
+### 2. `mock_peer.hpp`
+1. **Includes:** Add `#include <span>`.
+2. **Fix FD close race in `serve()`:**
+   - Call `clear_active_fd();` *before* `socket.close(close_ec);` so the destructor cannot call `::shutdown()` on a closed or reused file descriptor.
+3. **Clean up unused config:**
+   - Remove the unused `uint64_t piece_length = 0;` field from `MockPeerConfig` (only if not referenced by external tests; otherwise leave it and add a brief comment).
+4. **Document intentional choke behavior:**
+   - Add a 1-line comment above `if (req_num == 0 && choked)` noting that unchoking on the first received `Request` is intentional for the choke/unchoke test scenario.
+
+### Verification
+- Compile the project and its tests with existing compiler flags and warnings enabled.
+- Run the Phase 3 peer connection tests to confirm all positive, timeout, private-IP, self-connect, and `Silent` mock peer teardown tests pass without hangs or regressions.
+</prompt>
+

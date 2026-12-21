@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <span>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -43,6 +44,8 @@ struct MockPeerConfig
 	HandshakeMode handshake = HandshakeMode::Valid;
 	bool choke_then_unchoke_on_first_request = false;
 	int corrupt_piece_index = -1;
+	// Unused by the mock (pieces are served from `pieces` directly); kept
+	// because test_PeerConnection.cpp sets it for parity with TorrentInfo.
 	uint64_t piece_length = 0;
 	std::vector<std::vector<std::byte>> pieces;
 	Misbehavior misbehavior = Misbehavior::None;
@@ -151,9 +154,11 @@ class mock_peer
 					// Early client disconnects are expected in negative tests.
 				}
 
+				// Clear before close so the destructor cannot shutdown() a
+				// closed or reused file descriptor.
+				clear_active_fd();
 				boost::system::error_code close_ec;
 				socket.close(close_ec);
-				clear_active_fd();
 			}
 		}
 
@@ -320,6 +325,7 @@ class mock_peer
 
 					const size_t req_num = m_request_count.fetch_add(1);
 
+					// Intentional: unchoke on the first Request so the choke/unchoke test can proceed.
 					if (req_num == 0 && choked)
 					{
 						const std::vector<std::byte> unchoke_frame = encode_message(MsgId::Unchoke, {});
