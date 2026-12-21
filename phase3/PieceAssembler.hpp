@@ -124,6 +124,50 @@ class PieceAssembler
 			return index < m_pieces.size() && m_pieces[index].corrupt;
 		}
 
+		// Span into the verified piece's buffer. Empty unless the piece is
+		// verified and not yet released. Lifetime: valid until
+		// release_piece(index) or destruction of the assembler; callers must
+		// write or copy the bytes before releasing.
+		std::span<const std::byte> verified_piece_bytes(size_t index) const
+		{
+			if (index >= m_pieces.size())
+			{
+				return {};
+			}
+
+			const PieceState& state = m_pieces[index];
+
+			if (!state.verified || state.released || state.buffer.empty())
+			{
+				return {};
+			}
+
+			return std::span<const std::byte>(state.buffer);
+		}
+
+		// Discards a piece's state (buffer, fill bitset, flags) so it can be
+		// re-downloaded. Required after a corrupt completion: release_piece()
+		// is a no-op for corrupt pieces, so without a reset the first block of
+		// a retry would be rejected as Duplicate. No-op (never throws) for
+		// out-of-range indices.
+		void reset_piece(size_t index)
+		{
+			if (index >= m_pieces.size())
+			{
+				return;
+			}
+
+			PieceState& state = m_pieces[index];
+			state.buffer.clear();
+			state.buffer.shrink_to_fit();
+			state.fill.clear();
+			state.fill.shrink_to_fit();
+			state.filled_count = 0;
+			state.verified = false;
+			state.corrupt = false;
+			state.released = false;
+		}
+
 		// Frees the buffer of a verified piece. Documented no-op (never
 		// throws) for unverified, corrupt, out-of-range, or already-released
 		// pieces; idempotent by design.

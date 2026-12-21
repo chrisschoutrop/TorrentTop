@@ -189,6 +189,61 @@ class test_PieceAssembler
 			assembler.release_piece(99);
 			BOOST_CHECK_EQUAL(assembler.memory_usage_bytes(), static_cast<size_t>(512));
 		}
+
+		static void test_verified_piece_bytes()
+		{
+			const std::vector<std::byte> content = make_content(1200);
+			PieceAssembler assembler(make_info(content, 512));
+
+			// Unverified (partially filled) piece -> empty span.
+			BOOST_CHECK(assembler.add_block(0, 0, block_span(content, 0, 0, 256)) == PieceAssembler::BlockStatus::Accepted);
+			BOOST_CHECK(assembler.verified_piece_bytes(0).empty());
+
+			BOOST_CHECK(assembler.add_block(0, 256, block_span(content, 0, 256, 256)) == PieceAssembler::BlockStatus::Accepted);
+			const std::span<const std::byte> bytes = assembler.verified_piece_bytes(0);
+			BOOST_CHECK_EQUAL(bytes.size(), static_cast<size_t>(512));
+			BOOST_CHECK(std::equal(bytes.begin(), bytes.end(), content.begin()));
+
+			// After release_piece() the span is empty.
+			assembler.release_piece(0);
+			BOOST_CHECK(assembler.verified_piece_bytes(0).empty());
+
+			// Out-of-range index -> empty span.
+			BOOST_CHECK(assembler.verified_piece_bytes(99).empty());
+
+			// Corrupt piece -> empty span.
+			std::vector<std::byte> bad(block_span(content, 1, 0, 512).begin(), block_span(content, 1, 0, 512).end());
+			bad[7] = static_cast<std::byte>(static_cast<unsigned char>(bad[7]) ^ 0xFF);
+			BOOST_CHECK(assembler.add_block(1, 0, bad) == PieceAssembler::BlockStatus::Accepted);
+			BOOST_CHECK(assembler.is_corrupt(1));
+			BOOST_CHECK(assembler.verified_piece_bytes(1).empty());
+		}
+
+		static void test_reset_piece()
+		{
+			const std::vector<std::byte> content = make_content(1200);
+			PieceAssembler assembler(make_info(content, 512));
+
+			std::vector<std::byte> bad(block_span(content, 0, 0, 512).begin(), block_span(content, 0, 0, 512).end());
+			bad[42] = static_cast<std::byte>(static_cast<unsigned char>(bad[42]) ^ 0x01);
+			BOOST_CHECK(assembler.add_block(0, 0, bad) == PieceAssembler::BlockStatus::Accepted);
+			BOOST_CHECK(assembler.is_corrupt(0));
+			BOOST_CHECK_EQUAL(assembler.memory_usage_bytes(), static_cast<size_t>(512));
+
+			assembler.reset_piece(0);
+			BOOST_CHECK(!assembler.is_corrupt(0));
+			BOOST_CHECK(!assembler.is_verified(0));
+			BOOST_CHECK(!assembler.is_complete(0));
+			BOOST_CHECK_EQUAL(assembler.memory_usage_bytes(), static_cast<size_t>(0));
+
+			// Re-adding the correct blocks verifies the piece (no Duplicate).
+			BOOST_CHECK(assembler.add_block(0, 0, block_span(content, 0, 0, 256)) == PieceAssembler::BlockStatus::Accepted);
+			BOOST_CHECK(assembler.add_block(0, 256, block_span(content, 0, 256, 256)) == PieceAssembler::BlockStatus::Accepted);
+			BOOST_CHECK(assembler.is_verified(0));
+
+			// Out-of-range reset is a no-op, never throws.
+			assembler.reset_piece(99);
+		}
 };
 
 BOOST_AUTO_TEST_CASE(test_correct_assembly)
@@ -219,4 +274,14 @@ BOOST_AUTO_TEST_CASE(test_corrupted_piece)
 BOOST_AUTO_TEST_CASE(test_release_piece)
 {
 	test_PieceAssembler::test_release_piece();
+}
+
+BOOST_AUTO_TEST_CASE(test_verified_piece_bytes)
+{
+	test_PieceAssembler::test_verified_piece_bytes();
+}
+
+BOOST_AUTO_TEST_CASE(test_reset_piece)
+{
+	test_PieceAssembler::test_reset_piece();
 }
