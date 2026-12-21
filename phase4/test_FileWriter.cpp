@@ -25,8 +25,8 @@ class test_FileWriter
 			fs::path path;
 
 			explicit TempDir(const std::string& tag)
+				: path(fs::temp_directory_path() / ("torrenttop_filewriter_" + tag))
 			{
-				path = fs::temp_directory_path() / ("torrenttop_filewriter_" + tag);
 				fs::remove_all(path);
 				fs::create_directories(path);
 			}

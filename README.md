@@ -37,10 +37,10 @@ Ideas:
 
 File I/O for assembled pieces remains Phase 4.
 
-## Phase 4 (Everything else core related)
-- File I/O
-- Stategy for picking which pieces to download (Start with random, or first available, or least available)
-- Whatever we cannot forsee, but is required to make the main functionality work
+## ✅ Phase 4 (Everything else core related)
+- ✅ File I/O
+- ✅ Strategy for picking which pieces to download (random, first available, rarest first)
+- ✅ Single-peer download to disk with resume scan; parallel multi-peer download deferred to Phase 5
 
 ## Phase 5 (Interface)
 - TUI Layout design
@@ -52,7 +52,7 @@ Requires GCC or Clang, CMake ≥ 3.28 and Boost (the unit tests use [Boost.Test]
 ```sh
 cmake -S . -B build
 cmake --build build -j
-ctest --test-dir build   # runs the 3 test_* executables from their phase dirs
+ctest --test-dir build   # runs the 10 test_* executables from their phase dirs
 ```
 
 Binaries land in `build/bin`; run them from their phase dir (`exp_read_torrent` reads a relative `.torrent` path). The full gate is `bash check.sh`. Fuzzing: `bash phase1/fuzzer_run.sh` (Clang, libFuzzer; extra args like `-max_total_time=30` are passed through).

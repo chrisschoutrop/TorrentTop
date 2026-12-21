@@ -145,8 +145,8 @@ struct TempDir
 	fs::path path;
 
 	explicit TempDir(const std::string & tag)
+		: path(fs::temp_directory_path() / tag)
 	{
-		path = fs::temp_directory_path() / tag;
 		fs::remove_all(path);
 		fs::create_directories(path);
 	}

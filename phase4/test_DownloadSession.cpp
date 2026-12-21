@@ -27,8 +27,8 @@ class test_DownloadSession
 			fs::path path;
 
 			explicit TempDir(const std::string& tag)
+				: path(fs::temp_directory_path() / ("torrenttop_downloadsession_" + tag))
 			{
-				path = fs::temp_directory_path() / ("torrenttop_downloadsession_" + tag);
 				fs::remove_all(path);
 				fs::create_directories(path);
 			}

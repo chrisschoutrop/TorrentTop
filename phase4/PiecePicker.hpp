@@ -1,6 +1,7 @@
 #ifndef PIECE_PICKER_HPP
 #define PIECE_PICKER_HPP
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -26,7 +27,7 @@ class PiecePicker
 
 		// seed == 0 seeds the RNG from std::random_device; any other value
 		// seeds std::mt19937_64 directly for deterministic picks.
-		PiecePicker(Strategy strategy, uint64_t seed = 0)
+		explicit PiecePicker(Strategy strategy, uint64_t seed = 0)
 			: m_strategy(strategy)
 		{
 			if (seed == 0)
@@ -86,17 +87,11 @@ class PiecePicker
 				return 0;
 			}
 
-			size_t count = 0;
-
-			for (const BitField& peer : m_peers)
+			return static_cast<size_t>(std::count_if(m_peers.begin(), m_peers.end(),
+			                           [piece_index](const BitField & peer)
 			{
-				if (peer.get_bit(piece_index))
-				{
-					++count;
-				}
-			}
-
-			return count;
+				return peer.get_bit(piece_index);
+			}));
 		}
 
 		// Returns the next eligible piece and marks it in-flight, or

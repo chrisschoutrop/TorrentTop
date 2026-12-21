@@ -1,12 +1,14 @@
 #ifndef FILE_WRITER_HPP
 #define FILE_WRITER_HPP
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -69,10 +71,12 @@ class FileWriter
 					path /= m_info.name;
 				}
 
-				for (const std::string& component : file.path)
+				path = std::accumulate(file.path.begin(), file.path.end(), path,
+				                       [](std::filesystem::path base, const std::string & component)
 				{
-					path /= component;
-				}
+					base /= component;
+					return base;
+				});
 
 				m_entries.push_back(Entry{path, offset, file.length});
 
@@ -201,7 +205,7 @@ class FileWriter
 			}
 		}
 
-		void create_and_preallocate(const Entry& entry)
+		static void create_and_preallocate(const Entry& entry)
 		{
 			std::error_code ec;
 			const std::filesystem::path parent = entry.path.parent_path();
@@ -238,7 +242,7 @@ class FileWriter
 
 		// Reads the global byte range of one piece into buffer. Returns false
 		// if any overlapping file is missing, short, or unreadable.
-		bool read_piece(size_t index, std::vector<std::byte>& buffer) const
+		bool read_piece(size_t index, std::span<std::byte> buffer) const
 		{
 			const uint64_t piece_start = static_cast<uint64_t>(index) * m_info.piece_length;
 			const uint64_t piece_end = piece_start + static_cast<uint64_t>(buffer.size());
