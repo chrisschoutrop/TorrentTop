@@ -67,6 +67,7 @@ add_executable(test_PieceAssembler phase3/test_PieceAssembler.cpp)
 add_executable(exp_peer phase3/exp_peer.cpp)
 add_executable(test_FileWriter phase4/test_FileWriter.cpp)
 add_executable(test_PiecePicker phase4/test_PiecePicker.cpp)
+add_executable(test_DownloadSession phase4/test_DownloadSession.cpp)
 
 set(TORRENTTOP_TARGETS
     test_BencodeParser
@@ -84,6 +85,7 @@ set(TORRENTTOP_TARGETS
     exp_peer
     test_FileWriter
     test_PiecePicker
+    test_DownloadSession
 )
 
 foreach(t IN LISTS TORRENTTOP_TARGETS)
@@ -108,6 +110,7 @@ target_link_libraries(test_PeerConnection PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_PieceAssembler PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_FileWriter PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_PiecePicker PRIVATE Boost::unit_test_framework)
+target_link_libraries(test_DownloadSession PRIVATE Boost::unit_test_framework)
 
 # ctest: only the test_* executables. exp_announce hits live network and stays out.
 enable_testing()
@@ -129,6 +132,8 @@ add_test(NAME test_FileWriter COMMAND test_FileWriter)
 set_tests_properties(test_FileWriter PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase4)
 add_test(NAME test_PiecePicker COMMAND test_PiecePicker)
 set_tests_properties(test_PiecePicker PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase4)
+add_test(NAME test_DownloadSession COMMAND test_DownloadSession)
+set_tests_properties(test_DownloadSession PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase4)
 
 # libFuzzer target: separate sanitizer set, must NOT inherit the ASan/UBSan flags above.
 if(TORRENTTOP_BUILD_FUZZERS)

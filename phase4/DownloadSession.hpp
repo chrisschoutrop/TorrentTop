@@ -1,0 +1,359 @@
+#ifndef DOWNLOAD_SESSION_HPP
+#define DOWNLOAD_SESSION_HPP
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "../phase2/TrackerClient.hpp"
+#include "../phase3/PeerConnection.hpp"
+#include "../phase3/PieceAssembler.hpp"
+#include "../phase3/PeerProtocol.hpp"
+#include "../phase3/TorrentInfo.hpp"
+#include "FileWriter.hpp"
+#include "PiecePicker.hpp"
+
+struct DownloadConfig
+{
+	PeerConfig peer_config;
+	PiecePicker::Strategy strategy = PiecePicker::Strategy::RarestFirst;
+	uint64_t picker_seed = 0;
+	int max_corrupt_attempts = 3;
+};
+
+// Single-peer, sequential download to disk. Owns a FileWriter,
+// PieceAssembler, PiecePicker, and the `have` BitField seeded from a
+// resume scan of the output directory. Not thread-safe.
+class DownloadSession
+{
+	public:
+		DownloadSession(const TorrentInfo& info, const std::filesystem::path& output_root, DownloadConfig config = {})
+			: m_info(info),
+			  m_writer(info, output_root),
+			  m_assembler(info),
+			  m_picker(config.strategy, config.picker_seed),
+			  m_config(config),
+			  m_have(info.piece_count()),
+			  m_corrupt_attempts(info.piece_count(), 0)
+		{
+			scan_existing();
+		}
+
+		// Re-scans the output directory and updates `have` from the
+		// pieces whose on-disk bytes hash to the expected SHA-1.
+		BitField scan_existing()
+		{
+			m_have = m_writer.scan_existing();
+			return m_have;
+		}
+
+		void download_from_peer(const std::string& ip, uint16_t port)
+		{
+			if (is_complete())
+			{
+				return; // No socket opened.
+			}
+
+			PeerConnection conn(m_config.peer_config);
+			conn.connect(ip, port);
+			conn.handshake(m_info.info_hash);
+
+			BitField peer_bf(m_info.piece_count());
+			bool choked = true;
+			bool got_bitfield = false;
+
+			// Receive until the peer's BitField arrives, recording choke
+			// state and any Have updates along the way.
+			while (!got_bitfield)
+			{
+				const std::optional<WireMessage> msg = conn.receive_message();
+
+				if (!msg.has_value())
+				{
+					continue; // keep-alive
+				}
+
+				switch (msg->id)
+				{
+					case MsgId::Bitfield:
+					{
+						peer_bf = BitField::from_bytes(msg->payload, m_info.piece_count());
+						got_bitfield = true;
+						break;
+					}
+
+					case MsgId::Choke:
+						choked = true;
+						break;
+
+					case MsgId::Unchoke:
+						choked = false;
+						break;
+
+					case MsgId::Have:
+					{
+						if (msg->payload.size() == static_cast<size_t>(4))
+						{
+							peer_bf.set_bit(peer_protocol_detail::read_be32(msg->payload));
+						}
+
+						break;
+					}
+
+					default:
+						break;
+				}
+			}
+
+			m_picker.set_peer_availability(0, peer_bf);
+			conn.send_bitfield(m_have);
+			conn.send_interested(true);
+
+			while (!is_complete())
+			{
+				if (choked)
+				{
+					// Wait for an Unchoke (or other state updates) without
+					// requesting anything.
+					const std::optional<WireMessage> msg = conn.receive_message();
+
+					if (!msg.has_value())
+					{
+						continue; // keep-alive
+					}
+
+					switch (msg->id)
+					{
+						case MsgId::Unchoke:
+							choked = false;
+							break;
+
+						case MsgId::Choke:
+							choked = true;
+							break;
+
+						case MsgId::Have:
+						{
+							if (msg->payload.size() == static_cast<size_t>(4))
+							{
+								peer_bf.set_bit(peer_protocol_detail::read_be32(msg->payload));
+								m_picker.set_peer_availability(0, peer_bf);
+							}
+
+							break;
+						}
+
+						default:
+							break;
+					}
+
+					continue;
+				}
+
+				const std::optional<uint32_t> pick = m_picker.next_piece(m_have);
+
+				if (!pick.has_value())
+				{
+					throw std::runtime_error("#48c0a4: peer lacks remaining pieces");
+				}
+
+				const uint32_t piece_index = *pick;
+				const uint64_t piece_size = m_info.piece_size(piece_index);
+
+				for (uint64_t offset = 0; offset < piece_size; offset += kBlockSize)
+				{
+					const uint32_t length = static_cast<uint32_t>(std::min<uint64_t>(kBlockSize, piece_size - offset));
+					conn.send_request(piece_index, static_cast<uint32_t>(offset), length);
+
+					// Drain messages until the matching Piece arrives.
+					while (true)
+					{
+						const std::optional<WireMessage> msg = conn.receive_message();
+
+						if (!msg.has_value())
+						{
+							continue; // keep-alive
+						}
+
+						switch (msg->id)
+						{
+							case MsgId::Piece:
+							{
+								PieceArgs args;
+
+								if (!parse_piece_payload(msg->payload, args))
+								{
+									throw std::runtime_error("#9cedba: malformed Piece payload");
+								}
+
+								if (args.index != piece_index || args.begin != static_cast<uint32_t>(offset))
+								{
+									throw std::runtime_error("#8b69a0: Piece index/begin does not match request");
+								}
+
+								if (m_assembler.add_block(args.index, args.begin, args.block) != PieceAssembler::BlockStatus::Accepted)
+								{
+									throw std::runtime_error("#ce67da: block rejected by PieceAssembler");
+								}
+
+								break;
+							}
+
+							case MsgId::Choke:
+								choked = true;
+								break;
+
+							case MsgId::Unchoke:
+								choked = false;
+								break;
+
+							case MsgId::Have:
+							{
+								if (msg->payload.size() == static_cast<size_t>(4))
+								{
+									peer_bf.set_bit(peer_protocol_detail::read_be32(msg->payload));
+									m_picker.set_peer_availability(0, peer_bf);
+								}
+
+								break;
+							}
+
+							default:
+								break;
+						}
+
+						if (msg->id == MsgId::Piece)
+						{
+							break;
+						}
+					}
+				}
+
+				if (m_assembler.is_verified(piece_index))
+				{
+					// Write before releasing: verified_piece_bytes() is
+					// only valid until release_piece().
+					m_writer.write_piece(piece_index, m_assembler.verified_piece_bytes(piece_index));
+					m_assembler.release_piece(piece_index);
+					m_have.set_bit(piece_index);
+					conn.send_have(piece_index);
+					m_picker.mark_received(piece_index);
+				}
+				else if (m_assembler.is_corrupt(piece_index))
+				{
+					// Reset before anything else: a corrupt piece keeps
+					// its buffer and fill bitset, and release_piece() is
+					// a no-op for it, so without the reset the first block
+					// of a retry would be rejected as Duplicate.
+					m_assembler.reset_piece(piece_index);
+					m_picker.mark_failed(piece_index);
+					++m_corrupt_attempts[piece_index];
+
+					if (m_corrupt_attempts[piece_index] >= m_config.max_corrupt_attempts)
+					{
+						throw std::runtime_error("#03fc43: piece failed SHA-1 verification too many times");
+					}
+				}
+				else
+				{
+					// All blocks were accepted but the piece is neither
+					// verified nor corrupt: should not happen, but do not
+					// spin forever on it.
+					m_picker.mark_failed(piece_index);
+					throw std::runtime_error("#0e2f06: piece completed without verification");
+				}
+			}
+		}
+
+		// Tries each peer in order, catching std::exception per peer and
+		// continuing; returns as soon as the download is complete. If all
+		// peers fail, rethrows the last caught exception. Already-written
+		// pieces persist in `have` across peer attempts.
+		void download_from_peers(const std::vector<Peer>& peers)
+		{
+			if (peers.empty())
+			{
+				throw std::invalid_argument("#201928: download_from_peers called with no peers");
+			}
+
+			std::exception_ptr last_error;
+
+			for (const Peer& peer : peers)
+			{
+				if (is_complete())
+				{
+					return;
+				}
+
+				try
+				{
+					download_from_peer(peer.ip, peer.port);
+				}
+				catch (const std::exception&)
+				{
+					// A piece left in-flight by the failed attempt must
+					// not stay locked out for the next peer.
+					m_picker.reset_in_flight();
+					m_picker.clear_peers();
+					last_error = std::current_exception();
+				}
+			}
+
+			if (!is_complete() && last_error != nullptr)
+			{
+				std::rethrow_exception(last_error);
+			}
+		}
+
+		bool is_complete() const
+		{
+			for (size_t i = 0; i < m_have.size(); ++i)
+			{
+				if (!m_have.get_bit(i))
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		// Count of set bits in `have`, including resumed pieces.
+		size_t pieces_verified() const
+		{
+			size_t count = 0;
+
+			for (size_t i = 0; i < m_have.size(); ++i)
+			{
+				if (m_have.get_bit(i))
+				{
+					++count;
+				}
+			}
+
+			return count;
+		}
+
+		const BitField& have_bitfield() const
+		{
+			return m_have;
+		}
+
+	private:
+		static constexpr uint64_t kBlockSize = 16384;
+
+		TorrentInfo m_info;
+		FileWriter m_writer;
+		PieceAssembler m_assembler;
+		PiecePicker m_picker;
+		DownloadConfig m_config;
+		BitField m_have;
+		std::vector<int> m_corrupt_attempts;
+};
+
+#endif // DOWNLOAD_SESSION_HPP
