@@ -23,7 +23,7 @@ Ideas:
 - ✅ Implement tracker protocol
 - ✅ Peer list parser
 
-## Intermezzo
+## ✅ Intermezzo
 - ✅ Check for security problems
 - ✅ Move tests to Boost test
 - ✅ Move from .sh files to CMake
