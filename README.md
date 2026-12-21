@@ -40,14 +40,19 @@ File I/O for assembled pieces remains Phase 4.
 ## ✅ Phase 4 (Everything else core related)
 - ✅ File I/O
 - ✅ Strategy for picking which pieces to download (random, first available, rarest first)
-- ✅ Single-peer download to disk with resume scan; parallel multi-peer download deferred to Phase 5
+- ✅ Single-peer download to disk with resume scan; parallel multi-peer download deferred to Phase 6
 
-## Phase 5 (Interface)
+## Phase 5 (Interface, FTXUI)
 - TUI Layout design
 - Render loop
 
+## Phase 6 (Networking 3)
+- 6a Multi-peer + seeding
+- 6b DHT
+- 6c Protocol Encryption (MSE/PE)
+
 # 🔨 Build 🔨
-Requires GCC or Clang, CMake ≥ 3.28 and Boost (the unit tests use [Boost.Test](https://www.boost.org/doc/libs/release/libs/test/), linked; requires `libboost_unit_test_framework`, e.g. package `libboost-test-dev`).
+Requires GCC or Clang, CMake ≥ 3.28, FTXUI and Boost (the unit tests use [Boost.Test](https://www.boost.org/doc/libs/release/libs/test/), linked; requires `libboost_unit_test_framework`, e.g. package `libboost-test-dev`).
 
 ```sh
 cmake -S . -B build

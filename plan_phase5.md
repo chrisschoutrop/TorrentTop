@@ -1,118 +1,158 @@
-# Phase 5 Plan - Terminal user interface
+# Phase 5 Plan — Terminal User Interface (FTXUI)
 
-Goal: implement everything listed under "Phase 5 (Interface)" in [`README.md`](README.md:45): a TUI layout design and a render loop, on top of the completed Phases 1-4 core. End state: a single `torrenttop` binary that loads a `.torrent` file, announces to its trackers, downloads to disk through [`DownloadSession`](phase4/DownloadSession.hpp:32), and renders live progress (pieces verified, peer state, errors) in a terminal, with a headless, hermetic test path for all non-terminal logic. Everything must stay hermetic in the default gate (loopback only); the only live-network binary stays opt-in via `TORRENTTOP_LIVE_NETWORK=1`.
+Goal: implement everything under "Phase 5 (Interface, FTXUI)" in `README.md`: a TUI layout design and a render loop on top of the completed Phases 1–4 core. End state: a single `torrenttop` binary that loads a `.torrent` file, announces to its trackers, downloads to disk through `DownloadSession`, and renders live progress in a terminal using FTXUI, with a headless, hermetic test path for all non-terminal logic.
+
+Everything in the default gate (`bash check.sh`) remains hermetic (loopback only, no live network). The only live-network binary stays opt-in via `TORRENTTOP_LIVE_NETWORK=1`.
 
 ## Current state (facts to preserve)
 
-- 17 executables in [`CMakeLists.txt`](CMakeLists.txt:55) (`TORRENTTOP_TARGETS`); `ctest` runs the 10 `test_*` executables; `exp_announce` is excluded from the default gate because it hits a live tracker. 124 `BOOST_AUTO_TEST_CASE`s across the 10 test files.
-- [`check.sh`](check.sh:25) gate: astyle -> cppcheck (`--std=c++23`, `--enable=warning,style,performance,portability`, `--error-exitcode=1`) -> `python3 check_hex_codes.py` (all `#<6-hex>` codes unique) -> forbidden-function regex (bans raw `new(`/`delete(`, `sscanf`, etc.) -> CMake build -> runs every binary from its phase dir under `timeout 120s`. Because `style` is enabled with `--error-exitcode=1`, even style findings fail the gate.
-- [`DownloadSession`](phase4/DownloadSession.hpp:32) is single-peer, sequential, not thread-safe, and has no progress callback, byte counter, or cancellation hook. It exposes `pieces_verified()`, `have_bitfield()`, `is_complete()`, `scan_existing()`, `download_from_peer(ip, port)`, and `download_from_peers(peers)`. [`DownloadConfig`](phase4/DownloadSession.hpp:22) holds `PeerConfig`, `strategy`, `picker_seed`, `max_corrupt_attempts`.
-- [`TrackerClient::announce_all()`](phase2/TrackerClient.hpp:582) takes `std::vector<std::string> announce_urls` and returns an aggregated [`MultiAnnounceResult`](phase2/TrackerClient.hpp:111) (`results`, deduplicated `peers`, `min_interval`). It already deduplicates and caps the URL list internally.
-- [`TorrentInfo`](phase3/TorrentInfo.hpp:26) has no `announce` field; [`parse_torrent()`](phase3/TorrentInfo.hpp:156) reads only `piece length`, `pieces`, `name`, `length`, and `files`. Tracker URLs must be extracted in Phase 5 Step 1.
-- ncurses is installed (`ncursesw` 6.6, headers at `/usr/include/ncursesw/ncurses.h`); FTXUI is not installed. Use ncurses only.
-- [`mock_peer`](phase3/mock_peer.hpp:58) is the hermetic peer for tests; [`exp_download.cpp`](phase4/exp_download.cpp) is the existing hermetic end-to-end demo pattern to mirror.
+- 17 executables in `CMakeLists.txt` (`TORRENTTOP_TARGETS`); `ctest` runs the 10 `test_*` executables with `WORKING_DIRECTORY` set to their phase dir.
+- `check.sh` gate: astyle → cppcheck (`--std=c++23`, `--enable=warning,style,performance,portability`, `--error-exitcode=1`) → `python3 check_hex_codes.py` (unique `#<6-hex>` codes) → forbidden-function regex → CMake build → runs every hermetic binary from its phase dir under `timeout 120s`.
+- Compiler flags: `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror`, header-only `.hpp` conventions, ASan+UBSan on by default.
+- `DownloadSession` (`phase4/DownloadSession.hpp`) is single-peer, sequential, not thread-safe, and currently has no progress callback, byte counter, or cancellation flag.
+- `TrackerClient::announce_all()` (`phase2/TrackerClient.hpp`) already deduplicates/caps URLs and returns aggregated `MultiAnnounceResult` (`results`, `peers`, `min_interval`).
+- `TorrentInfo` (`phase3/TorrentInfo.hpp`) has no `announce_urls` field; `parse_torrent()` does not yet read `announce` or `announce-list`.
+- FTXUI is installed via system package (`libftxui-dev`).
 
-## Design decisions (fixed - do not revisit during implementation)
+## Design decisions (fixed)
 
-- New `phase5/` directory; no changes to Phases 1-4 behavior except the two additive steps (1 and 2).
-- ncurses (`ncursesw`) only, via `find_package(Curses REQUIRED)`; fail loudly at configure time if missing. No FTXUI, no other TUI library.
-- Single-threaded UI thread + one worker thread. The worker runs announce + download; the UI thread only renders and reads keys. All cross-thread state goes through a mutex-guarded `UiState` snapshot (`UiStateStore`); the worker never touches ncurses, the UI thread never touches sockets.
-- Progress via `std::function<void(const DownloadProgress&)>` in [`DownloadConfig`](phase4/DownloadSession.hpp:22). The callback is invoked from the worker thread and must be exception-swallowing (a throwing callback must not kill the download).
-- Multi-peer parallelism is deferred (Phase 4 already deferred it); Phase 5 downloads from peers sequentially via `download_from_peers()`.
-- Seeding is out of scope; the TUI stops at "complete".
-- Tracker glue lives in Phase 5 (Step 3 `DownloadController`), not in `DownloadSession`.
-- One-screen fixed layout via a pure `render(state, width, height) -> std::string` function, so layout is unit-testable without a terminal.
-- Cancellation is display-only in Phase 5: `q` quits the UI (worker is joined after `endwin()`); `p` pauses rendering only. No mid-download abort hook in `DownloadSession` (that would be a Phase 6 concern).
-- Per-step build wiring: each step adds its target to [`CMakeLists.txt`](CMakeLists.txt:55) and, where applicable, a `check.sh` run block, so the gate stays green after every step.
+1. **New directory `phase5/`.** Additive edits only to `phase3/TorrentInfo.hpp` (Step 1), `phase4/DownloadSession.hpp` (Step 2), `CMakeLists.txt`, `check.sh`, and `README.md`. No behavior changes to Phases 1–4 core logic.
+2. **Terminal library: system FTXUI (`ftxui::screen`, `ftxui::dom`, `ftxui::component`).** Link via `find_package(ftxui REQUIRED)`. Mark FTXUI include directories as `SYSTEM` so third-party headers do not fail the project's `-Werror` flags.
+3. **Strict core/UI boundary.** No `#include <ftxui/...>` anywhere outside `phase5/TuiApp.hpp` and `phase5/torrenttop.cpp`. All non-terminal logic lives in headless headers (`phase5/UiState.hpp`, `phase5/DownloadController.hpp`) and is unit-tested without a terminal.
+4. **One state struct: `UiState`.** Do not duplicate state into separate `DownloadSnapshot` and `UiState` structs. Cross-thread sharing goes through `UiStateStore` (`update(const UiState&)` and `UiState snapshot() const` returning by value under a mutex).
+5. **No manual ASCII layout engine.** Do not build a giant `render_ui() -> std::string` formatter. FTXUI owns layout natively using `ftxui::Element` (`gauge()`, `border()`, `vbox()`, `hbox()`), which handles terminal resizing automatically. `phase5/UiState.hpp` holds pure formatting helpers only (e.g., `format_bytes()`).
+6. **Cooperative cancellation is mandatory.** `DownloadConfig` gains `const std::atomic<bool>* stop_requested = nullptr;`. The UI sets this flag on `q` or `SIGINT`/`SIGTERM`, and `DownloadSession` stops between pieces (and between peers) so the worker thread joins promptly instead of hanging until download completion.
+7. **Exception-swallowing progress callback.** `DownloadConfig` gains an optional `on_progress` callback invoked on the worker thread; every invocation is wrapped in `try { ... } catch (...) {}` so a UI/sink error cannot abort the download.
+8. **Out of scope for Phase 5.** Parallel multi-peer downloads, seeding/uploading, listening sockets, DHT, and MSE/PE are explicitly scoped to Phase 6 (`6a`, `6b`, `6c`). Phase 5 downloads sequentially via `download_from_peers()` and stops at `"complete"`.
 
 ## Steps
 
-### Step 1 - `TorrentInfo` announce URL extraction (additive)
+### Step 1 — `TorrentInfo` announce URL extraction (additive)
 
-Add `std::vector<std::string> announce_urls;` to [`TorrentInfo`](phase3/TorrentInfo.hpp:26) and populate it in [`parse_torrent()`](phase3/TorrentInfo.hpp:156) from the top-level `announce` (byte string) and `announce-list` (list of tiers, each a list of byte strings) keys:
+Edit `phase3/TorrentInfo.hpp` and `phase3/test_TorrentInfo.cpp`:
 
-- Flatten tiers in order, de-duplicate preserving first occurrence.
-- Reject wrong types (e.g. `announce` not a byte string, `announce-list` not a list of lists of byte strings), empty URLs, and URLs containing control bytes, each with a fresh `#<6-hex>` code (check uniqueness with `python3 check_hex_codes.py`).
-- Absent keys are fine: `announce_urls` stays empty (the TUI then reports "no trackers" instead of crashing).
-- Do not touch `info_hash` computation: `announce` keys are top-level, outside the `info` dict, so hashes are unaffected.
+- Add `std::vector<std::string> announce_urls;` to `TorrentInfo`.
+- In `parse_torrent()`, read top-level `announce` (byte string) first, then `announce-list` (list of tiers, each a list of byte strings). Flatten tiers in order and deduplicate preserving first occurrence.
+- Reject malformed types, empty URLs, or URLs containing control bytes/whitespace, each with a fresh unique `#<6-hex>` error code.
+- Absent `announce` and `announce-list` keys are valid (`announce_urls` stays empty). Do not touch `info_hash` computation.
 
-Tests in [`phase3/test_TorrentInfo.cpp`](phase3/test_TorrentInfo.cpp): single `announce`; `announce-list` with multiple tiers and duplicates; both keys present; malformed types; empty/control-byte URL; absent keys.
+Tests in `phase3/test_TorrentInfo.cpp`:
+- Single `announce` only.
+- `announce-list` with multiple tiers and duplicates.
+- Both keys present (deduplicated, order preserved).
+- Absent keys (empty vector).
+- Malformed types and empty/control-byte URLs (assert specific `#<6-hex>` codes).
 
-### Step 2 - `DownloadSession` progress callback (additive)
+**Verify:** `python3 check_hex_codes.py` OK; `bash check.sh` exit 0. Commit (no push).
 
-Add to [`DownloadConfig`](phase4/DownloadSession.hpp:22):
+---
 
-```cpp
-struct DownloadProgress
-{
-    size_t pieces_verified = 0;
-    size_t piece_count = 0;
-    uint64_t bytes_verified = 0; // sum of piece_size() over verified pieces
-    uint64_t total_size = 0;
-};
+### Step 2 — `DownloadSession` progress callback and stop flag (additive)
 
-std::function<void(const DownloadProgress&)> on_progress;
-```
+Edit `phase4/DownloadSession.hpp` and `phase4/test_DownloadSession.cpp`:
 
-- Fire the callback at download start (after the resume scan, so `bytes_verified` is resume-aware), after each verified piece, and once on failure (before rethrowing).
-- Compute `bytes_verified` from `m_have` via `info.piece_size(i)`; do not add a separate byte counter that can drift from `have`.
-- Wrap every invocation in `try { ... } catch (...) {}` so a throwing callback cannot abort the download.
-- Default-constructed (empty) callback is a no-op; existing tests and `exp_download` are unaffected.
+- Add to `DownloadConfig`:
+  ```cpp
+  struct DownloadProgress
+  {
+      size_t pieces_verified = 0;
+      size_t piece_count = 0;
+      uint64_t bytes_verified = 0; // sum of info.piece_size(i) over verified pieces
+      uint64_t total_size = 0;
+  };
 
-Tests in [`phase4/test_DownloadSession.cpp`](phase4/test_DownloadSession.cpp): callback fires with monotonically increasing `pieces_verified` and ends at `piece_count`; resume case reports pre-existing pieces at start; a throwing callback does not fail the download.
+  std::function<void(const DownloadProgress&)> on_progress;
+  const std::atomic<bool>* stop_requested = nullptr;
+  ```
+- Invoke `on_progress` at download start (after resume scan), after each verified piece is written, and once on failure (before rethrowing). Wrap each call in `try { ... } catch (...) {}`.
+- Compute `bytes_verified` from `m_have` via `info.piece_size(i)` rather than keeping a separate counter that can drift.
+- Check `stop_requested` at the top of each piece loop in `download_from_peer()` and before each peer attempt in `download_from_peers()`. When set, throw `std::runtime_error` with a fresh `#<6-hex>` code.
 
-### Step 3 - `phase5/UiState.hpp` + pure `render_ui()` + `DownloadController` + tests
+Tests in `phase4/test_DownloadSession.cpp`:
+- Recording callback fires with monotonically increasing `pieces_verified` and finishes at `pieces_verified == piece_count`, `bytes_verified == total_size`.
+- Resume case reports pre-existing pieces on the initial callback.
+- Throwing callback does not abort the download.
+- `stop_requested` set before `download_from_peer()` throws the dedicated `#<6-hex>` code with `mock_peer::request_count() == 0`.
 
-Create `phase5/UiState.hpp` (header-only):
+**Verify:** `python3 check_hex_codes.py` OK; `bash check.sh` exit 0. Commit (no push).
 
-- `struct UiState { std::string torrent_name; std::string state; size_t pieces_verified = 0; size_t piece_count = 0; uint64_t bytes_verified = 0; uint64_t total_size = 0; size_t peer_count = 0; std::string last_error; };` with `state` one of `"idle"`, `"announcing"`, `"downloading"`, `"complete"`, `"error"`, `"stopped"`.
-- `std::string format_bytes(uint64_t)` - B/KiB/MiB/GiB with one decimal, e.g. `512 B`, `1.5 KiB`.
-- `std::string render_ui(const UiState& state, int width, int height)` - pure function returning the full screen as a string: title line, state, progress bar (`[####------] 42%`), `pieces_verified/piece_count`, `bytes_verified/total_size`, peer count, last error (truncated to width), footer with key hints (`q` quit, `r` re-announce, `p` pause). Clamp every line to `width`; never emit more than `height` lines; handle `width < 20` / `height < 5` by returning a minimal "terminal too small" message.
-- `class UiStateStore` - mutex-guarded snapshot: `void update(const UiState&)` and `UiState snapshot() const`.
+---
 
-Create `phase5/DownloadController.hpp` (header-only; includes [`phase3/TorrentInfo.hpp`](phase3/TorrentInfo.hpp:26), [`phase2/TrackerClient.hpp`](phase2/TrackerClient.hpp:70), [`phase4/DownloadSession.hpp`](phase4/DownloadSession.hpp:32)):
+### Step 3 — `phase5/UiState.hpp` + `phase5/DownloadController.hpp` + unit tests
 
-- `struct DownloadSnapshot { std::string state; size_t pieces_verified = 0; size_t piece_count = 0; uint64_t bytes_verified = 0; uint64_t total_size = 0; size_t peer_count = 0; std::string last_error; };` with `state` one of `"idle"`, `"announcing"`, `"downloading"`, `"complete"`, `"error"`, `"stopped"`.
+Create `phase5/UiState.hpp` (header-only, no FTXUI):
+- `struct UiState` with `torrent_name`, `state` (`"idle"`, `"announcing"`, `"downloading"`, `"complete"`, `"error"`, `"stopped"`), `pieces_verified`, `piece_count`, `bytes_verified`, `total_size`, `peer_count`, `last_error`.
+- `std::string format_bytes(uint64_t bytes)` — formats `B`, `KiB`, `MiB`, `GiB` with one decimal place (e.g., `512 B`, `1.5 KiB`).
+- `class UiStateStore` — mutex-guarded `void update(const UiState&)` and `UiState snapshot() const` (returns by value).
 
-- `DownloadController(const TorrentInfo& info, const std::filesystem::path& output_root, DownloadConfig config = {})` - owns a `DownloadSession` and a `TrackerClient`; no ncurses dependency.
-- `DownloadSnapshot run_once()` - announce to `info.announce_urls` via `announce_all()`, then `download_from_peers(result.peers)`; map every outcome onto a snapshot: empty `announce_urls` -> `"error"` with a clear message; all trackers failed -> `"error"` with the first `TrackerResult::error` message; download exception -> `"error"` with `e.what()`; success -> `"complete"`. Never throws.
-- `void set_progress_sink(std::function<void(const DownloadSnapshot&)>)` - called from the `on_progress` callback (Step 2) and at each state transition; exceptions from the sink are swallowed.
-- `const DownloadSnapshot& snapshot() const` - last known state, for the UI thread to poll.
+Create `phase5/DownloadController.hpp` (header-only, no FTXUI):
+- Owns `DownloadSession` and `TrackerClient`, holds a reference or pointer to `UiStateStore` and `std::atomic<bool>& stop_requested`.
+- `UiState run_once()` — announces via `announce_all()`, then calls `download_from_peers(result.peers)`. Updates `UiStateStore` at each transition (`"announcing"` → `"downloading"` → `"complete"` / `"stopped"` / `"error"`). Maps:
+  - empty `announce_urls` → `"error"` with clear message
+  - all trackers failed → `"error"` with first tracker error
+  - stop flag triggered → `"stopped"`
+  - download exception → `"error"` with `e.what()`
+  - success → `"complete"`
+  - Never throws out of `run_once()`.
+- Guards against concurrent `run_once()` calls with an `std::atomic<bool> running` flag (re-announce requests while active are safely ignored instead of racing on `DownloadSession`).
 
-Tests: `phase5/test_UiState.cpp` (render layout at 80x24 and 40x10, width clamping, too-small terminal, `format_bytes` boundaries, `UiStateStore` round-trip) and `phase5/test_DownloadController.cpp` (hermetic: `mock_peer` + a local `local_test_server.hpp`-style HTTP stub, or a controller-level test with an empty `announce_urls` list and a pre-seeded output dir; no live network). Wire both into [`CMakeLists.txt`](CMakeLists.txt:55) and [`check.sh`](check.sh:25) (run from `phase5/`).
+Tests:
+- `phase5/test_UiState.cpp`: `format_bytes()` boundary cases, `UiStateStore` round-trip.
+- `phase5/test_DownloadController.cpp`: hermetic controller tests (empty `announce_urls`, pre-seeded output dir, stop flag behavior, no live network).
 
-### Step 4 - `phase5/exp_tui_smoke.cpp` headless glue
+Wire both test targets into `CMakeLists.txt` and `check.sh` (run from `phase5/`).
 
-A no-ncurses smoke binary that exercises the full non-terminal path end to end: build a synthetic torrent in memory, serve it from `mock_peer`, run `DownloadController::run_once()`, and assert the final snapshot is `"complete"` with `pieces_verified == piece_count`. This is the hermetic stand-in for the TUI binary in the default gate. Wire into [`CMakeLists.txt`](CMakeLists.txt:55) and [`check.sh`](check.sh:25).
+**Verify:** `bash check.sh` exit 0. Commit (no push).
 
-### Step 5 - `phase5/torrenttop.cpp` ncurses binary
+---
 
-- CLI: `torrenttop <file.torrent> <output_dir> [--strategy rarest|sequential|random] [--seed N]`. Parse args by hand (no CLI library); usage error -> exit 2 with a usage line on stderr.
-- Load the `.torrent` file, `parse_torrent()`, then spawn the worker thread running `DownloadController::run_once()` with a progress sink that writes into a `UiStateStore`.
-- UI thread: `initscr()`, `noecho()`, `cbreak()`, `keypad(stdscr, TRUE)`, `timeout(100)` (100 ms poll). Each iteration: `UiStateStore::snapshot()` -> `render_ui()` -> `clear()` + `printw()` + `refresh()`. Keys: `q` quit, `r` re-announce (re-run `run_once()` on the worker), `p` pause/resume rendering only.
-- Signal handling: install `SIGINT`/`SIGTERM` handlers that set an `std::atomic<bool>` stop flag; the render loop checks it. Always call `endwin()` before joining the worker thread, and join before returning from `main()`.
-- Link `Curses::Curses` (ncursesw). Do NOT run this binary in [`check.sh`](check.sh:25) (it needs a real terminal); it is built by the gate but only exercised manually. Document the manual smoke test in the README step.
+### Step 4 — `phase5/exp_tui_smoke.cpp` headless end-to-end check
 
-### Step 6 - README update + final verification
+Create a no-FTXUI smoke binary mirroring `phase4/exp_download.cpp`:
+- Build a synthetic torrent in memory, serve it from `mock_peer` on loopback, run `DownloadController::run_once()`, and assert the final `UiState` is `"complete"` with `pieces_verified == piece_count`.
+- Wire into `CMakeLists.txt` and `check.sh` so the default gate verifies the full Phase 5 controller path hermetically.
 
-- [`README.md`](README.md:45): mark Phase 5 items done, add the `torrenttop` usage line and the manual smoke-test instructions, update the `ctest` count (10 -> 12 test executables).
-- Final verification: `bash check.sh` exit 0, `python3 check_hex_codes.py` clean, `git status` reviewed. Manual: run `torrenttop` against a local `mock_peer`-served torrent (or a real `.torrent` with `TORRENTTOP_LIVE_NETWORK=1` for `exp_announce` only) and confirm the progress bar advances and `q` exits cleanly.
+**Verify:** `bash check.sh` exit 0. Commit (no push).
 
-## Gotchas for the implementing agent
+---
 
-- `DownloadSession` is not thread-safe: only the worker thread may call it. The UI thread must only read `UiStateStore` snapshots.
-- `announce_all()` already deduplicates and caps URLs; do not re-implement that in `DownloadController`.
-- `render_ui()` must be pure and total: no ncurses calls, no I/O, defined for every `UiState` and every `width`/`height` (including 0 and negative).
-- Every new error code must be unique; run `python3 check_hex_codes.py` after each step.
-- cppcheck `style` findings fail the gate (`--error-exitcode=1`): prefer `std::ranges` algorithms over raw loops, as in the `FileWriter` duplicate-path fix.
-- `check.sh` runs binaries from their phase dir with relative paths; `phase5` binaries must follow the same convention.
-- Do not add a cancellation hook to `DownloadSession` in Phase 5; `q` quits the UI and the worker is joined after `endwin()`.
+### Step 5 — `phase5/TuiApp.hpp` + `phase5/torrenttop.cpp` (FTXUI shell)
+
+Create `phase5/TuiApp.hpp` (FTXUI included only here and in `torrenttop.cpp`):
+- Builds the `ftxui::Element` tree from a `UiState` snapshot:
+  - Header: torrent name + current state badge
+  - Progress section: `ftxui::gauge(fraction)` + `pieces_verified / piece_count` + `format_bytes(bytes_verified) / format_bytes(total_size)`
+  - Status section: peer count + last error (wrapped/truncated cleanly by FTXUI)
+  - Footer: key hints (`q` quit, `r` re-announce, `p` pause rendering)
+- Runs `ftxui::ScreenInteractive::Fullscreen()` with a periodic refresh trigger (~4 Hz / 250 ms) using `screen.PostEvent(ftxui::Event::Custom)`.
+- Key bindings:
+  - `q`: sets `stop_requested = true` and calls `screen.Exit()`.
+  - `p`: toggles rendering pause (UI keeps last displayed snapshot while worker continues).
+  - `r`: signals the worker to re-run `run_once()` only if it is not already running.
+
+Create `phase5/torrenttop.cpp`:
+- CLI: `torrenttop <file.torrent> <output_dir> [--strategy rarest|sequential|random] [--seed N]`. Usage error prints to `stderr` and exits with code `2`.
+- Loads and parses the `.torrent` file, sets up `UiStateStore`, `stop_requested`, and `DownloadController`.
+- Installs `SIGINT`/`SIGTERM` handlers that set `stop_requested = true` and exit the FTXUI loop.
+- Spawns the worker thread, runs `TuiApp`, waits for the worker thread to join after the UI exits, and returns cleanly.
+- Link `ftxui::screen`, `ftxui::dom`, `ftxui::component` with `SYSTEM` include directories.
+- Do **not** run `torrenttop` in `check.sh` (requires a TTY); build it in the gate and smoke-test manually.
+
+**Verify:** `bash check.sh` exit 0. Manual smoke run against a local `mock_peer`-served torrent (or real `.torrent`): confirm progress advances, resize works, and `q` / `Ctrl-C` exits cleanly. Commit (no push).
+
+---
+
+### Step 6 — `README.md` update + final verification
+
+- Update `README.md`: mark Phase 5 done, document `torrenttop` CLI usage and manual smoke test, update `ctest` count (10 → 12 test executables).
+- Confirm Phase 6 (`6a Multi-peer + seeding`, `6b DHT`, `6c Protocol Encryption (MSE/PE)`) is listed cleanly in `README.md`.
+- Run final `bash check.sh` and `python3 check_hex_codes.py`.
 
 ## Definition of done
 
 - [ ] `TorrentInfo::announce_urls` populated and tested (Step 1)
-- [ ] `DownloadConfig::on_progress` fired at start / per verified piece / on failure, exception-swallowing (Step 2)
-- [ ] `phase5/UiState.hpp` + `render_ui()` + `UiStateStore` + `DownloadController` with tests (Step 3)
-- [ ] `phase5/exp_tui_smoke.cpp` hermetic end-to-end, in the default gate (Step 4)
-- [ ] `phase5/torrenttop.cpp` ncurses binary, built by the gate, manually smoke-tested (Step 5)
-- [ ] README updated; `bash check.sh` exit 0; hex codes unique (Step 6)
+- [ ] `DownloadConfig::on_progress` and `stop_requested` implemented and tested (Step 2)
+- [ ] `phase5/UiState.hpp` and `phase5/DownloadController.hpp` with unit tests (Step 3)
+- [ ] `phase5/exp_tui_smoke.cpp` passing in `check.sh` (Step 4)
+- [ ] `phase5/TuiApp.hpp` and `phase5/torrenttop.cpp` building in `check.sh` and manually smoke-tested (Step 5)
+- [ ] `README.md` updated; `bash check.sh` exit 0; hex codes unique (Step 6)
