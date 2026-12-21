@@ -678,3 +678,6 @@ Apply the following targeted fixes to `PeerConnection.hpp` and `mock_peer.hpp`. 
 - Run the Phase 3 peer connection tests to confirm all positive, timeout, private-IP, self-connect, and `Silent` mock peer teardown tests pass without hangs or regressions.
 </prompt>
 
+<prompt>
+Implement step 4 from phase 3 from plan_phase3.md.
+</prompt>
