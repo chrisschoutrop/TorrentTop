@@ -69,13 +69,15 @@ class mock_peer
 		~mock_peer()
 		{
 			m_stop.store(true);
-			boost::system::error_code ec;
-			m_acceptor.close(ec);
 
 			{
 				// Shut down (not close) the active socket's fd so a parked
 				// read_some() in the serve thread wakes up; the serve thread
 				// itself closes the socket, so the fd is never double-closed.
+				// The acceptor is deliberately NOT closed here: serve() polls
+				// accept() on this thread, and closing the acceptor concurrently
+				// with accept() is a data race. serve() exits on m_stop within
+				// one 5 ms poll cycle and closes the acceptor itself.
 				std::lock_guard<std::mutex> lock(m_socket_mutex);
 
 				if (m_active_fd >= 0)
@@ -121,8 +123,9 @@ class mock_peer
 			// Non-blocking accept: a blocking accept() is not reliably woken by
 			// acceptor.close() from another thread on Linux (the thread stays
 			// parked in inet_csk_accept), so poll with a short sleep instead and
-			// observe m_stop promptly. The destructor still closes the acceptor
-			// and the active socket as a backstop.
+			// observe m_stop promptly. The destructor shuts down the active
+			// socket as a backstop; the acceptor is closed here, on this thread,
+			// once the loop exits.
 			boost::system::error_code ec;
 			m_acceptor.non_blocking(true, ec);
 
@@ -160,6 +163,11 @@ class mock_peer
 				boost::system::error_code close_ec;
 				socket.close(close_ec);
 			}
+
+			// Close the acceptor on the serve thread itself, after the accept
+			// loop has exited — never concurrently with accept().
+			boost::system::error_code close_ec;
+			m_acceptor.close(close_ec);
 		}
 
 		static bool is_valid_client_protocol(std::span<const std::byte> hs)

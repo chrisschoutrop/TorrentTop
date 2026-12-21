@@ -9,9 +9,6 @@
 #include <span>
 #include <vector>
 
-#include "boost/hash2/digest.hpp"
-#include "boost/hash2/sha1.hpp"
-
 #include "TorrentInfo.hpp"
 
 // Phase 3, step 4: in-memory piece assembly with SHA-1 verification.
@@ -56,9 +53,12 @@ class PieceAssembler
 			}
 
 			const uint64_t piece_size = m_info.piece_size(piece_index);
+			const uint64_t offset64 = static_cast<uint64_t>(offset);
 
 			// A zero-length block carries no data and must not allocate a buffer.
-			if (data.empty() || piece_size == 0 || static_cast<uint64_t>(offset) + static_cast<uint64_t>(data.size()) > piece_size)
+			// Subtraction-safe bounds check: offset64 <= piece_size is tested
+			// before the subtraction, so no addition can wrap.
+			if (data.empty() || piece_size == 0 || offset64 > piece_size || static_cast<uint64_t>(data.size()) > piece_size - offset64)
 			{
 				return BlockStatus::OutOfRange;
 			}
@@ -191,18 +191,7 @@ class PieceAssembler
 
 		void verify(PieceState& state, uint32_t piece_index) const
 		{
-			boost::hash2::sha1_160 hasher;
-			hasher.update(state.buffer.data(), state.buffer.size());
-			const boost::hash2::digest<20> digest = hasher.result();
-
-			std::array<std::byte, 20> computed{};
-
-			for (size_t i = 0; i < computed.size(); ++i)
-			{
-				computed[i] = static_cast<std::byte>(digest[i]);
-			}
-
-			if (computed == m_info.piece_hash(piece_index))
+			if (compute_info_hash(state.buffer) == m_info.piece_hash(piece_index))
 			{
 				state.verified = true;
 			}

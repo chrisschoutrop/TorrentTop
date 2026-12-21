@@ -7,9 +7,6 @@
 #include <span>
 #include <vector>
 
-#include "boost/hash2/digest.hpp"
-#include "boost/hash2/sha1.hpp"
-
 #define BOOST_TEST_MODULE test_PieceAssembler
 #include <boost/test/unit_test.hpp>
 
@@ -30,22 +27,6 @@ class test_PieceAssembler
 			return content;
 		}
 
-		static std::array<std::byte, 20> sha1_of(std::span<const std::byte> data)
-		{
-			boost::hash2::sha1_160 hasher;
-			hasher.update(data.data(), data.size());
-			const boost::hash2::digest<20> digest = hasher.result();
-
-			std::array<std::byte, 20> hash{};
-
-			for (size_t i = 0; i < hash.size(); ++i)
-			{
-				hash[i] = static_cast<std::byte>(digest[i]);
-			}
-
-			return hash;
-		}
-
 		// Build a TorrentInfo whose per-piece hashes are the real SHA-1 of the
 		// given content. info_hash is a dummy: PieceAssembler only consults
 		// per-piece hashes.
@@ -59,7 +40,7 @@ class test_PieceAssembler
 			{
 				const size_t remaining = content.size() - offset;
 				const size_t piece_size = std::min(static_cast<size_t>(piece_length), remaining);
-				const std::array<std::byte, 20> hash = sha1_of(std::span<const std::byte>(content).subspan(offset, piece_size));
+				const std::array<std::byte, 20> hash = compute_info_hash(std::span<const std::byte>(content).subspan(offset, piece_size));
 				info.pieces.insert(info.pieces.end(), hash.begin(), hash.end());
 			}
 

@@ -78,6 +78,10 @@ class test_PeerConnection
 			BOOST_CHECK(PeerConnection::is_private_or_loopback("::ffff:127.0.0.1"));
 			BOOST_CHECK(PeerConnection::is_private_or_loopback("::ffff:10.0.0.1"));
 			BOOST_CHECK(PeerConnection::is_private_or_loopback("example.com"));
+			BOOST_CHECK(PeerConnection::is_private_or_loopback("224.0.0.1"));
+			BOOST_CHECK(PeerConnection::is_private_or_loopback("239.255.255.255"));
+			BOOST_CHECK(PeerConnection::is_private_or_loopback("240.0.0.1"));
+			BOOST_CHECK(PeerConnection::is_private_or_loopback("255.255.255.255"));
 			BOOST_CHECK(!PeerConnection::is_private_or_loopback("8.8.8.8"));
 			// Range boundaries: just outside each private range is public.
 			BOOST_CHECK(!PeerConnection::is_private_or_loopback("172.15.0.1"));

@@ -393,6 +393,16 @@ class PeerConnection
 				return true; // 100.64.0.0/10 (CGNAT)
 			}
 
+			if ((addr & 0xF0000000u) == 0xE0000000u)
+			{
+				return true; // 224.0.0.0/4 (multicast)
+			}
+
+			if ((addr & 0xF0000000u) == 0xF0000000u)
+			{
+				return true; // 240.0.0.0/4 (reserved / broadcast)
+			}
+
 			return false;
 		}
 
@@ -457,6 +467,13 @@ class PeerConnection
 			}
 
 			m_socket.non_blocking(true, ec);
+
+			if (ec)
+			{
+				close();
+				throw std::runtime_error("#e7f8a9: failed to set peer socket non-blocking");
+			}
+
 			m_socket.connect(endpoint, ec);
 
 			if (ec == boost::asio::error::in_progress || ec == boost::asio::error::would_block)

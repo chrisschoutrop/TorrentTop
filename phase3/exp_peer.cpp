@@ -8,9 +8,6 @@
 #include <string>
 #include <vector>
 
-#include "boost/hash2/digest.hpp"
-#include "boost/hash2/sha1.hpp"
-
 #include "PeerConnection.hpp"
 #include "PieceAssembler.hpp"
 #include "TorrentInfo.hpp"
@@ -38,22 +35,6 @@ std::vector<std::byte> make_content(size_t size)
 	}
 
 	return content;
-}
-
-std::array<std::byte, 20> sha1_of(std::span<const std::byte> data)
-{
-	boost::hash2::sha1_160 hasher;
-	hasher.update(data.data(), data.size());
-	const boost::hash2::digest<20> digest = hasher.result();
-
-	std::array<std::byte, 20> hash{};
-
-	for (size_t i = 0; i < hash.size(); ++i)
-	{
-		hash[i] = static_cast<std::byte>(digest[i]);
-	}
-
-	return hash;
 }
 
 std::string bencode_int(int64_t value)
@@ -121,7 +102,7 @@ TorrentInfo build_synthetic_torrent(const std::vector<std::byte>& content)
 	for (size_t offset = 0; offset < content.size(); offset += static_cast<size_t>(kPieceLength))
 	{
 		const size_t len = std::min(static_cast<size_t>(kPieceLength), content.size() - offset);
-		const std::array<std::byte, 20> hash = sha1_of(std::span<const std::byte>(content).subspan(offset, len));
+		const std::array<std::byte, 20> hash = compute_info_hash(std::span<const std::byte>(content).subspan(offset, len));
 		hashes.insert(hashes.end(), hash.begin(), hash.end());
 	}
 
