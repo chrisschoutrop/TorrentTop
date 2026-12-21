@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -41,6 +42,11 @@ class DownloadSession
 			  m_have(info.piece_count()),
 			  m_corrupt_attempts(info.piece_count(), 0)
 		{
+			if (config.max_corrupt_attempts < 1)
+			{
+				throw std::invalid_argument("#3a951e: max_corrupt_attempts must be positive");
+			}
+
 			scan_existing();
 		}
 
@@ -122,6 +128,16 @@ class DownloadSession
 				}
 
 				const uint32_t piece_index = *pick;
+
+				// Guard the piece offset (piece_index * piece_length)
+				// against uint64_t overflow before piece_size() computes
+				// it; piece_length is positive for any parsed torrent.
+				if (m_info.piece_length != 0 &&
+				        static_cast<uint64_t>(piece_index) > std::numeric_limits<uint64_t>::max() / m_info.piece_length)
+				{
+					throw std::runtime_error("#9e5d9d: piece offset overflows");
+				}
+
 				const uint64_t piece_size = m_info.piece_size(piece_index);
 				bool aborted = false;
 

@@ -190,6 +190,7 @@ class Parser
 		}
 		BencodeValue parse()
 		{
+			m_pos = 0;
 			m_recursion_depth = 0;
 			m_element_count = 0;
 			BencodeValue result = parse_value();

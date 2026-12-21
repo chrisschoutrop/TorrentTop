@@ -35,7 +35,13 @@
 
 struct PeerConfig
 {
+	// Per-operation deadline (connect / each read_exact / each write_exact).
 	std::chrono::milliseconds timeout{5000};
+	// Overall deadline for the whole connection, measured from connect().
+	// 0 (or negative) disables it; when set, every per-operation deadline is
+	// clamped to it so a peer trickling bytes cannot keep the connection
+	// alive indefinitely.
+	std::chrono::milliseconds overall_timeout{0};
 	bool allow_private_peers = false;
 	std::vector<std::string> local_ips{};
 	uint16_t listen_port = 0;
@@ -185,6 +191,13 @@ class PeerConnection
 
 		void connect(const std::string& ip, uint16_t port)
 		{
+			m_deadline = std::chrono::steady_clock::time_point::max();
+
+			if (m_config.overall_timeout.count() > 0)
+			{
+				m_deadline = std::chrono::steady_clock::now() + m_config.overall_timeout;
+			}
+
 			boost::system::error_code ec;
 			const boost::asio::ip::address addr = boost::asio::ip::make_address(ip, ec);
 
@@ -334,6 +347,27 @@ class PeerConnection
 		}
 
 	private:
+		// Per-operation deadline clamped to the overall connection deadline
+		// (if enabled). Throws #7e702b when the overall deadline has passed.
+		std::chrono::steady_clock::time_point operation_deadline()
+		{
+			const auto deadline = std::chrono::steady_clock::now() + m_config.timeout;
+
+			if (deadline < m_deadline)
+			{
+				return deadline;
+			}
+
+			if (m_deadline != std::chrono::steady_clock::time_point::max() &&
+			        std::chrono::steady_clock::now() >= m_deadline)
+			{
+				close();
+				throw std::runtime_error("#6ef9b8: peer connection overall deadline exceeded before operation started");
+			}
+
+			return m_deadline;
+		}
+
 		// Parses an IP literal, unwrapping v4-mapped IPv6 addresses to IPv4 so
 		// that e.g. "::ffff:127.0.0.1" and "127.0.0.1" compare equal.
 		static std::optional<boost::asio::ip::address> normalize_address(const std::string& ip)
@@ -414,14 +448,31 @@ class PeerConnection
 			pfd.fd = fd;
 			pfd.events = events;
 
+			// When the clamped deadline expires, report the overall-deadline
+			// code if the overall deadline is the one that passed.
+			auto throw_timeout = [&]()
+			{
+				close();
+
+				// operation_deadline() returns m_deadline when the overall
+				// deadline is the binding constraint, so waiting on that
+				// deadline means its expiry is an overall-deadline expiry --
+				// even if poll() returned a fraction of a millisecond early.
+				if (m_deadline != std::chrono::steady_clock::time_point::max() && deadline == m_deadline)
+				{
+					throw std::runtime_error("#7e702b: peer connection overall deadline exceeded");
+				}
+
+				throw std::runtime_error(timeout_err);
+			};
+
 			while (true)
 			{
 				const auto remaining = deadline - std::chrono::steady_clock::now();
 
 				if (remaining <= std::chrono::milliseconds(0))
 				{
-					close();
-					throw std::runtime_error(timeout_err);
+					throw_timeout();
 				}
 
 				int64_t timeout_ms = std::chrono::duration_cast<std::chrono::milliseconds>(remaining).count();
@@ -436,8 +487,7 @@ class PeerConnection
 
 				if (rc == 0)
 				{
-					close();
-					throw std::runtime_error(timeout_err);
+					throw_timeout();
 				}
 
 				if (rc < 0)
@@ -457,7 +507,7 @@ class PeerConnection
 
 		void connect_with_timeout(const boost::asio::ip::tcp::endpoint& endpoint)
 		{
-			const auto deadline = std::chrono::steady_clock::now() + m_config.timeout;
+			const auto deadline = operation_deadline();
 			boost::system::error_code ec;
 			m_socket.open(endpoint.protocol(), ec);
 
@@ -500,7 +550,7 @@ class PeerConnection
 
 		void read_exact(std::span<std::byte> dst)
 		{
-			const auto deadline = std::chrono::steady_clock::now() + m_config.timeout;
+			const auto deadline = operation_deadline();
 			size_t total = 0;
 
 			while (total < dst.size())
@@ -526,7 +576,7 @@ class PeerConnection
 
 		void write_exact(std::span<const std::byte> src)
 		{
-			const auto deadline = std::chrono::steady_clock::now() + m_config.timeout;
+			const auto deadline = operation_deadline();
 			size_t total = 0;
 
 			while (total < src.size())
@@ -553,7 +603,7 @@ class PeerConnection
 		void connect_with_timeout(const boost::asio::ip::tcp::endpoint& endpoint)
 		{
 			boost::system::error_code connect_ec = boost::asio::error::would_block;
-			boost::asio::steady_timer timer(m_io, m_config.timeout);
+			boost::asio::steady_timer timer(m_io, operation_deadline() - std::chrono::steady_clock::now());
 			bool timed_out = false;
 
 			timer.async_wait([&](const boost::system::error_code & ec)
@@ -589,7 +639,7 @@ class PeerConnection
 		void read_exact(std::span<std::byte> dst)
 		{
 			boost::system::error_code io_ec = boost::asio::error::would_block;
-			boost::asio::steady_timer timer(m_io, m_config.timeout);
+			boost::asio::steady_timer timer(m_io, operation_deadline() - std::chrono::steady_clock::now());
 			bool timed_out = false;
 
 			timer.async_wait([&](const boost::system::error_code & ec)
@@ -626,7 +676,7 @@ class PeerConnection
 		void write_exact(std::span<const std::byte> src)
 		{
 			boost::system::error_code io_ec = boost::asio::error::would_block;
-			boost::asio::steady_timer timer(m_io, m_config.timeout);
+			boost::asio::steady_timer timer(m_io, operation_deadline() - std::chrono::steady_clock::now());
 			bool timed_out = false;
 
 			timer.async_wait([&](const boost::system::error_code & ec)
@@ -665,6 +715,7 @@ class PeerConnection
 		boost::asio::io_context m_io;
 		boost::asio::ip::tcp::socket m_socket;
 		std::string m_remote_peer_id;
+		std::chrono::steady_clock::time_point m_deadline{std::chrono::steady_clock::time_point::max()};
 };
 
 #endif // PEER_CONNECTION_HPP

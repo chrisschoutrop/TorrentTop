@@ -243,6 +243,22 @@ class test_PiecePicker
 			BOOST_REQUIRE(pick.has_value());
 			BOOST_CHECK_EQUAL(*pick, static_cast<uint32_t>(4));
 		}
+
+		// A sparse first call (peer_index > 0) pads the lower slots with
+		// zeroed bitfields, which contribute nothing to availability.
+		static void test_sparse_peer_index()
+		{
+			PiecePicker picker(PiecePicker::Strategy::Sequential);
+			picker.set_peer_availability(2, make_bitfield(3, {0, 1, 2}));
+
+			BOOST_CHECK_EQUAL(picker.availability_count(0), static_cast<size_t>(1));
+			BOOST_CHECK_EQUAL(picker.availability_count(1), static_cast<size_t>(1));
+			BOOST_CHECK_EQUAL(picker.availability_count(2), static_cast<size_t>(1));
+
+			const std::optional<uint32_t> pick = picker.next_piece(make_bitfield(3, {}));
+			BOOST_REQUIRE(pick.has_value());
+			BOOST_CHECK_EQUAL(*pick, static_cast<uint32_t>(0));
+		}
 };
 
 BOOST_AUTO_TEST_CASE(test_rarest_first)
@@ -298,4 +314,9 @@ BOOST_AUTO_TEST_CASE(test_no_peers)
 BOOST_AUTO_TEST_CASE(test_clear_peers)
 {
 	test_PiecePicker::test_clear_peers();
+}
+
+BOOST_AUTO_TEST_CASE(test_sparse_peer_index)
+{
+	test_PiecePicker::test_sparse_peer_index();
 }

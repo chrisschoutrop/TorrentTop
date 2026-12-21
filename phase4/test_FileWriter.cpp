@@ -205,6 +205,11 @@ class test_FileWriter
 
 			TorrentInfo zero_piece_length = make_info(content, 0, {TorrentFile{{"data.bin"}, 100}}, false);
 			BOOST_CHECK_THROW(FileWriter(zero_piece_length, dir.path), std::invalid_argument);
+
+			TorrentInfo duplicate_path = make_info(content, 512,
+			{TorrentFile{{"a.bin"}, 100}, TorrentFile{{"a.bin"}, 200}},
+			false);
+			BOOST_CHECK_THROW(FileWriter(duplicate_path, dir.path), std::invalid_argument);
 		}
 
 		static void test_constructor_does_not_truncate_existing_data()

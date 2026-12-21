@@ -224,6 +224,12 @@ class test_Parser
 
 				Parser P(input);
 				BencodeValue result = P.parse();
+
+				// Re-parsing the same Parser instance must reset m_pos and
+				// reproduce the same result (parse() is re-entrant).
+				BencodeValue reparsed = P.parse();
+				BOOST_REQUIRE(reparsed.get_dict().size() == 1);
+				BOOST_REQUIRE(span_equals_string(reparsed.raw, input_string));
 				BOOST_REQUIRE(result.get_dict().size() == 1);
 				BOOST_REQUIRE(result.get_dict().contains(convert_string_to_bytes("a")));
 				BOOST_REQUIRE(result.get_dict().at(convert_string_to_bytes("a")).get_dict().contains(convert_string_to_bytes("bar")));

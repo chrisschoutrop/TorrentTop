@@ -8,12 +8,10 @@ Responsibilities (no knowledge of BitTorrent at all):
     - DNS resolve -> connect (try each endpoint) -> send request -> read full response
     - parses the HTTP status line + headers
     - returns body bytes
-    - on unix, connect/read/write are each bounded by explicit poll(2) deadlines (Config::connect_timeout /
-      Config::read_timeout); SO_RCVTIMEO/SO_SNDTIMEO are deliberately not used because Asio's synchronous recv/send
-      convert their EAGAIN into an infinite internal poll and would not bound a silent peer. The whole request is
-      additionally bounded by Config::request_timeout as an overall wall-clock budget (M2), plus a max-response-size
-      guard. On non-unix platforms the same bounds are enforced portably with Asio timers and non-blocking IO (L3):
-      connect is driven by async_connect + a timer deadline, and read/write use bounded non-blocking probes.
+    - connect/read/write are each bounded by Asio timer deadlines (Config::connect_timeout /
+      Config::read_timeout); the whole request is additionally bounded by Config::request_timeout as an overall
+      wall-clock budget (M2), plus a max-response-size guard. The synchronous get() overload is implemented on top
+      of the portable async_get() path (L3), so the same bounds hold on every platform.
 
 Header-only: all definitions are inline. Built on Boost.Asio (already used in exp_boost_asio.cpp).
 
@@ -44,9 +42,9 @@ Usage:
 #include <vector>
 
 #ifdef __unix__
-#   include <arpa/inet.h>  // htons (M3 raw connect address)
-#   include <cerrno>       // errno, EINTR, EINPROGRESS (M3 connect deadline)
-#   include <poll.h>       // poll(2), pollfd (M3/M2 bounded read/write deadlines)
+#   include <arpa/inet.h>  // htons (raw connect address)
+#   include <cerrno>       // errno, EINTR, EINPROGRESS (connect deadline)
+#   include <poll.h>       // poll(2), pollfd (bounded read/write deadlines)
 #   include <sys/socket.h> // sockaddr_storage, recv/send, MSG_NOSIGNAL
 #   include <sys/types.h>  // ssize_t
 #endif
@@ -322,7 +320,7 @@ class HttpTransport
 	public:
 		struct Config
 		{
-			std::chrono::milliseconds connect_timeout{5000}; // M3: bounds each connect attempt (poll(2) deadline), never the OS SYN-retry window
+			std::chrono::milliseconds connect_timeout{5000}; // bounds each connect attempt (timer deadline), never the OS SYN-retry window
 			std::chrono::milliseconds read_timeout{10000};   // bounds a single read/write operation, not the whole request
 			std::chrono::milliseconds request_timeout{30000}; // M2: overall wall-clock budget for the whole request (resolve+connect+write+read)
 			// L2: real tracker announce replies are < 100 KB, so the old 8 MiB default let a single malicious peer — or an
@@ -460,6 +458,11 @@ inline HttpResponse HttpTransport::get(const std::string& host, const std::strin
 	if (ex)
 	{
 		std::rethrow_exception(ex);
+	}
+
+	if (!resp.has_value())
+	{
+		throw std::runtime_error("#eaf879: HttpTransport::get() completed without a response");
 	}
 
 	return std::move(*resp);

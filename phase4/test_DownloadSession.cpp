@@ -339,6 +339,21 @@ class test_DownloadSession
 			DownloadSession session(info, dir.path, make_config());
 			BOOST_CHECK_THROW(session.download_from_peers({}), std::invalid_argument);
 		}
+
+		static void test_invalid_max_corrupt_attempts()
+		{
+			TempDir dir("invalid_max_corrupt_attempts");
+			const std::vector<std::byte> content = make_content(1000);
+			const TorrentInfo info = build_single_file_torrent(content, 512, "download.bin");
+
+			DownloadConfig zero = make_config();
+			zero.max_corrupt_attempts = 0;
+			BOOST_CHECK_THROW(DownloadSession(info, dir.path, zero), std::invalid_argument);
+
+			DownloadConfig negative = make_config();
+			negative.max_corrupt_attempts = -1;
+			BOOST_CHECK_THROW(DownloadSession(info, dir.path, negative), std::invalid_argument);
+		}
 };
 
 BOOST_AUTO_TEST_CASE(test_single_file_download)
@@ -374,4 +389,9 @@ BOOST_AUTO_TEST_CASE(test_out_of_range_have_ignored)
 BOOST_AUTO_TEST_CASE(test_download_from_peers_empty)
 {
 	test_DownloadSession::test_download_from_peers_empty();
+}
+
+BOOST_AUTO_TEST_CASE(test_invalid_max_corrupt_attempts)
+{
+	test_DownloadSession::test_invalid_max_corrupt_attempts();
 }

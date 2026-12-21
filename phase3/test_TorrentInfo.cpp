@@ -251,7 +251,7 @@ class test_TorrentInfo
 			expect_parse_error(make_torrent("12:piece lengthi512e", both_hashes), "d2f3a4");
 
 			// Piece count mismatch: total_size 1000 with piece_length 512 needs 2 hashes, only 1 provided.
-			expect_parse_error(make_torrent("6:lengthi1000e12:piece lengthi512e", kHash0), "d1e2f5");
+			expect_parse_error(make_torrent("6:lengthi1000e4:name4:test12:piece lengthi512e", kHash0), "d1e2f5");
 
 			// Both "length" and "files" present: ambiguous.
 			expect_parse_error(make_torrent("5:filesld6:lengthi1000eee6:lengthi1000e12:piece lengthi512e", both_hashes), "6ed9b1");
@@ -270,6 +270,12 @@ class test_TorrentInfo
 
 			// Single-file "name" equal to "..".
 			expect_parse_error(make_torrent("6:lengthi1000e4:name2:..12:piece lengthi512e", both_hashes), "1ddf74");
+
+			// Single-file torrent with "length" but no "name".
+			expect_parse_error(make_torrent("6:lengthi1000e12:piece lengthi512e", both_hashes), "0c0041");
+
+			// Multi-file torrent with an empty "files" list.
+			expect_parse_error(make_torrent("5:filesle4:name4:root12:piece lengthi512e", both_hashes), "ad8a8a");
 		}
 };
 

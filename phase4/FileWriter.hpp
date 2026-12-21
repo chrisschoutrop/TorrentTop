@@ -97,6 +97,25 @@ class FileWriter
 				offset += file.length;
 			}
 
+			// Two entries resolving to the same on-disk path would make
+			// the second create_and_preallocate() resize the first file
+			// to a different length, corrupting the resume layout.
+			// File lists are small, so a pairwise check is fine.
+			for (size_t i = 0; i < m_entries.size(); ++i)
+			{
+				const bool duplicate = std::ranges::any_of(
+				                           std::ranges::subrange(m_entries.begin() + static_cast<std::ptrdiff_t>(i + 1), m_entries.end()),
+				                           [&](const Entry & other)
+				{
+					return other.path == m_entries[i].path;
+				});
+
+				if (duplicate)
+				{
+					throw std::invalid_argument("#ef8dac: duplicate output path");
+				}
+			}
+
 			for (const Entry& entry : m_entries)
 			{
 				create_and_preallocate(entry);

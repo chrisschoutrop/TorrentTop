@@ -259,13 +259,14 @@ inline TorrentInfo parse_torrent(const std::vector<std::byte>& torrent_bytes)
 			throw std::invalid_argument("#e5b6c7: \"length\" must be a positive integer");
 		}
 
-		total_size = static_cast<uint64_t>(*single_length);
-
-		if (name_it != info.end())
+		if (name_it == info.end())
 		{
-			result.files = {TorrentFile{{result.name}, total_size}};
-			result.is_multi_file = false;
+			throw std::invalid_argument("#0c0041: single-file torrent is missing \"name\"");
 		}
+
+		total_size = static_cast<uint64_t>(*single_length);
+		result.files = {TorrentFile{{result.name}, total_size}};
+		result.is_multi_file = false;
 	}
 	else
 	{
@@ -279,6 +280,11 @@ inline TorrentInfo parse_torrent(const std::vector<std::byte>& torrent_bytes)
 		if (files_list == nullptr)
 		{
 			throw std::invalid_argument("#f8a9b0: \"files\" is not a list");
+		}
+
+		if (files_list->empty())
+		{
+			throw std::invalid_argument("#ad8a8a: \"files\" must not be empty");
 		}
 
 		result.is_multi_file = true;
