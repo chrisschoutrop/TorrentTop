@@ -28,12 +28,14 @@ Ideas:
 - ✅ Move tests to Boost test
 - ✅ Move from .sh files to CMake
 
-## Phase 3 (Networking 2)
-- TCP connections with single peer
-- BitTorrent handshake protocol
-- Bitfield Exchange
-- Request/response loop, request blocks receive data
-- Piece assembly
+## ✅ Phase 3 (Networking 2)
+- ✅ TCP connections with single peer
+- ✅ BitTorrent handshake protocol
+- ✅ Bitfield Exchange
+- ✅ Request/response loop, request blocks receive data
+- ✅ Piece assembly
+
+File I/O for assembled pieces remains Phase 4.
 
 ## Phase 4 (Everything else core related)
 - File I/O
