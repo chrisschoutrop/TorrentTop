@@ -3,7 +3,6 @@
 #include <chrono>
 #include <cstdint>
 #include <exception>
-#include <random>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -19,167 +18,6 @@
 class test_HttpTransport
 {
 	public:
-		static void test_parse_http_response()
-		{
-			/*
-			Test inputs:
-			    HTTP/1.1 200 OK + headers + exact Content-Length body
-			    Body longer than declared Content-Length -> clamped to Content-Length
-			    Status line without reason phrase (HTTP/1.1 404)
-			    Duplicate header names -> last one wins; keys stored lowercase
-			    Malformed header lines (no colon) are skipped
-			*/
-			{
-				std::string response = "HTTP/1.1 200 OK\r\n"
-				                       "Content-Type: text/plain\r\n"
-				                       "X-Custom-Header: hello world\r\n"
-				                       "Content-Length: 5\r\n"
-				                       "\r\n"
-				                       "hello";
-
-				HttpResponse resp = parse_http_response(response);
-
-				BOOST_REQUIRE(resp.status_code == 200);
-				BOOST_REQUIRE(resp.reason_phrase == "OK");
-				BOOST_REQUIRE(resp.body == "hello");
-				BOOST_REQUIRE(resp.headers.size() == 3);
-			}
-			{
-				std::string response = "HTTP/1.1 200 OK\r\n"
-				                       "Content-Length: 5\r\n"
-				                       "\r\n"
-				                       "helloEXTRA";
-
-				HttpResponse resp = parse_http_response(response);
-
-				BOOST_REQUIRE(resp.status_code == 200);
-				BOOST_REQUIRE(resp.body.size() == 5);
-				BOOST_REQUIRE(resp.body == "hello");
-			}
-			{
-				std::string response = "HTTP/1.1 404\r\n"
-				                       "Content-Length: 0\r\n"
-				                       "\r\n";
-
-				HttpResponse resp = parse_http_response(response);
-
-				BOOST_REQUIRE(resp.status_code == 404);
-				BOOST_REQUIRE(resp.reason_phrase.empty());
-				BOOST_REQUIRE(resp.body.empty());
-			}
-			{
-				std::string response = "HTTP/1.1 200 OK\r\n"
-				                       "X-Dup: first\r\n"
-				                       "X-Dup: second\r\n"
-				                       "Content-Length: 3\r\n"
-				                       "\r\n"
-				                       "abc";
-
-				HttpResponse resp = parse_http_response(response);
-
-				BOOST_REQUIRE(resp.headers.size() == 2);
-				BOOST_REQUIRE(resp.header("x-dup") != nullptr);
-				BOOST_REQUIRE(*resp.header("X-DUP") == "second");
-			}
-			{
-				std::string response = "HTTP/1.1 200 OK\r\n"
-				                       "Good: value\r\n"
-				                       "not a header line\r\n"
-				                       "Content-Length: 3\r\n"
-				                       "\r\n"
-				                       "abc";
-
-				HttpResponse resp = parse_http_response(response);
-
-				BOOST_REQUIRE(resp.headers.size() == 2); // good + content-length; the colon-less line was skipped
-				BOOST_REQUIRE(*resp.header("good") == "value");
-				BOOST_REQUIRE(*resp.header("content-length") == "3");
-				BOOST_REQUIRE(resp.body == "abc");
-			}
-		}
-
-		static void test_parse_http_response_invalid()
-		{
-			/*
-			    (empty string)              no header terminator at all
-			    no terminator at all        missing \r\n\r\n
-			    200 OK ...                  status line does not start with HTTP/
-			    HTTP/1.1                    status line without a code
-			    HTTP/1.1 abc def            non-numeric status code
-			    HTTP/1.1 99 / 600           L6: out-of-range codes (valid range is 100-599)
-			    HTTP/1.1 4294967296         L6: > INT_MAX used to wrap negative via the int cast
-			    Transfer-Encoding: chunked  unsupported framing -> runtime_error
-			*/
-			std::vector<std::string> inputs_strings
-			{
-				"",
-				"no terminator at all",
-				"200 OK\r\nX-Y: z\r\n\r\nbody",
-				"HTTP/1.1\r\nX-Y: z\r\n\r\nb",
-				"HTTP/1.1 abc def\r\n\r\nb",
-				"HTTP/1.1 99 Too Low\r\n\r\nb",
-				"HTTP/1.1 600 Too High\r\n\r\nb",
-				"HTTP/1.1 4294967296 Wraps Negative\r\n\r\nb",
-				"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\nhello",
-			};
-
-			for (uint64_t i = 0; i < inputs_strings.size(); ++i)
-			{
-				bool exceptionThrown = false;
-				bool unexpectedSuccess = false;
-
-				try
-				{
-					//https://stackoverflow.com/questions/15668309/c-assertion-function-to-check-that-exception-is-thrown
-					HttpResponse resp = parse_http_response(inputs_strings[i]);
-					unexpectedSuccess = true;
-				}
-				catch(...)
-				{
-					exceptionThrown = true;
-				}
-
-				if (unexpectedSuccess) BOOST_FAIL(std::string("#c644a3: ") + inputs_strings[i]);
-
-				BOOST_REQUIRE(exceptionThrown);
-			}
-		}
-
-		static void test_content_length_of_head()
-		{
-			/*
-			    Content-Length: 42        -> 42
-			    cOnTeNt-lEnGtH:   7       -> 7 (case-insensitive, whitespace tolerated)
-			    Server: test              -> nullopt (no Content-Length header)
-			    Content-Length: abc       -> nullopt (non-numeric value)
-			*/
-			{
-				auto cl = content_length_of_head("Content-Length: 42");
-				BOOST_REQUIRE(cl.has_value());
-				BOOST_REQUIRE(*cl == 42);
-			}
-			{
-				auto cl = content_length_of_head("cOnTeNt-lEnGtH:   7 ");
-				BOOST_REQUIRE(cl.has_value());
-				BOOST_REQUIRE(*cl == 7);
-			}
-			{
-				auto cl = content_length_of_head("Server: test\r\nX-Y: z");
-				BOOST_REQUIRE(!cl.has_value());
-			}
-			{
-				auto cl = content_length_of_head("Content-Length: abc");
-				BOOST_REQUIRE(!cl.has_value());
-			}
-			{
-				auto cl = content_length_of_head("X-Content-Length: 10");
-				BOOST_REQUIRE(!cl.has_value()); // must match the header name at line start, not as a substring
-			}
-			{
-				auto cl = content_length_of_head("Content-Length: 42abc");
-				BOOST_REQUIRE(!cl.has_value()); // trailing garbage -> reject
-			}
-		}
 
 		static void test_header_lookup()
 		{
@@ -698,42 +536,6 @@ class test_HttpTransport
 			BOOST_REQUIRE(ex != nullptr);
 		}
 
-		static void test_parse_random_inputs()
-		{
-			/*
-			Idea:
-			If we have an encoder too we can encode random data
-			and see if we break anything.
-
-			For now just check that it doesn't segfault or similar:
-			parse_http_response must either return a valid HttpResponse or throw, never crash.
-			*/
-			static volatile size_t sink = 0;
-			const int64_t N_test = 100;
-			std::mt19937 rng(42);
-			std::uniform_int_distribution<int64_t> dist_length(0, 500);
-			std::uniform_int_distribution<uint8_t> dist_bytes(0x0, 0xff);
-
-			for (int64_t i = 0; i < N_test; ++i)
-			{
-				std::string input(dist_length(rng), '\0');
-
-				for (size_t j = 0; j < input.size(); j++)
-				{
-					input[j] = static_cast<char>(dist_bytes(rng));
-				}
-
-				try
-				{
-					HttpResponse resp = parse_http_response(input);
-					sink = sink + sizeof(resp) + resp.body.size();
-				}
-				catch(...)
-				{
-					;
-				}
-			}
-		}
 
 		static void test_async_get_local_server()
 		{
@@ -1175,14 +977,27 @@ class test_HttpTransport
 			/*
 			L1 regression: a response with an enormous header block (no "\r\n\r\n" for megabytes) used to make the read
 			loop re-run find("\r\n\r\n") from zero AND re-copy/re-lowercase the entire head on every 8 KiB chunk, i.e.
-			O(n x head_size) CPU — a pure-CPU DoS that took tens of seconds for this payload. The incremental scan must
-			keep completion detection linear: each byte is scanned O(1) times and the Content-Length is parsed once.
-			The 'x' fill deliberately contains no CRLF bytes, so the terminator search hits its worst case on every chunk.
+			O(n x head_size) CPU — a pure-CPU DoS that took tens of seconds for this payload. The incremental parser must
+			keep completion detection linear: each byte is scanned O(1) times.
+			The fill is split into many valid "X-Fill-N: xxx..." header lines (each value well under Beast's
+			65533-byte field-value cap) instead of one 16 MiB colon-less run, which Beast rejects as bad_field.
+			The head is still ~16 MiB with no "\r\n\r\n" terminator for megabytes, so the worst case is preserved.
 			*/
-			const std::size_t head_fill = 16 * 1024 * 1024; // 16 MiB of header junk (no "\r\n\r\n" inside)
+			const std::size_t head_fill = 16 * 1024 * 1024; // ~16 MiB of header junk (no "\r\n\r\n" inside)
 			const std::string body(8 * 1024 * 1024, 'y');   // 8 MiB body, no Content-Length -> completes at EOF
 
-			local_test_server server("HTTP/1.1 200 OK\r\n" + std::string(head_fill, 'x') + "\r\n\r\n" + body);
+			std::string head = "HTTP/1.1 200 OK\r\n";
+			std::size_t filled = 0;
+			std::size_t line_index = 0;
+
+			while (filled < head_fill)
+			{
+				const std::size_t value_len = std::min<std::size_t>(4096, head_fill - filled);
+				head += "X-Fill-" + std::to_string(line_index++) + ": " + std::string(value_len, 'x') + "\r\n";
+				filled += value_len;
+			}
+
+			local_test_server server(head + "\r\n" + body);
 
 			HttpTransport::Config config;
 			config.max_response_size = 32 * 1024 * 1024; // must fit the ~24 MiB response
@@ -1245,24 +1060,190 @@ class test_HttpTransport
 			BOOST_REQUIRE(resp.body == "hello"); // exactly the declared Content-Length bytes, nothing from the tail
 		}
 
+		static void test_chunked_body_decoded()
+		{
+			/*
+			Chunked transfer-encoding is now ACCEPTED and decoded by the Beast parser (previously rejected).
+			The client must return the de-chunked body, not the raw chunk framing.
+			*/
+			local_test_server server("HTTP/1.1 200 OK\r\n"
+			                         "Transfer-Encoding: chunked\r\n"
+			                         "\r\n"
+			                         "5\r\nhello\r\n"
+			                         "6\r\n world\r\n"
+			                         "0\r\n"
+			                         "\r\n");
+
+			HttpTransport http;
+			HttpResponse resp = http.get("127.0.0.1", server.port(), "/chunked");
+
+			BOOST_REQUIRE(resp.status_code == 200);
+			BOOST_REQUIRE(resp.body == "hello world");
+		}
+
+		static void test_duplicate_header_last_wins()
+		{
+			/*
+			Duplicate header names: the last occurrence wins and keys are stored lowercase.
+			*/
+			local_test_server server("HTTP/1.1 200 OK\r\n"
+			                         "X-Dup: first\r\n"
+			                         "X-Dup: second\r\n"
+			                         "Content-Length: 3\r\n"
+			                         "\r\n"
+			                         "abc");
+
+			HttpTransport http;
+			HttpResponse resp = http.get("127.0.0.1", server.port(), "/dup");
+
+			BOOST_REQUIRE(resp.status_code == 200);
+			BOOST_REQUIRE(resp.headers.size() == 2);
+			BOOST_REQUIRE(resp.header("x-dup") != nullptr);
+			BOOST_REQUIRE(*resp.header("X-DUP") == "second");
+			BOOST_REQUIRE(resp.body == "abc");
+		}
+
+		static void test_colon_less_header_line_rejected()
+		{
+			/*
+			Header lines without a colon are now REJECTED by the Beast parser (previously skipped).
+			*/
+			local_test_server server("HTTP/1.1 200 OK\r\n"
+			                         "Good: value\r\n"
+			                         "not a header line\r\n"
+			                         "Content-Length: 3\r\n"
+			                         "\r\n"
+			                         "abc");
+
+			HttpTransport http;
+
+			bool exceptionThrown = false;
+
+			try
+			{
+				HttpResponse resp = http.get("127.0.0.1", server.port(), "/bad-header");
+				BOOST_FAIL("#6ba309: colon-less header line unexpectedly accepted");
+			}
+			catch (const std::runtime_error&)
+			{
+				exceptionThrown = true;
+			}
+
+			BOOST_REQUIRE(exceptionThrown);
+		}
+
+		static void test_status_code_out_of_range_rejected()
+		{
+			/*
+			L6: status codes outside 100-599 must be rejected even if the parser accepts them.
+			*/
+			{
+				local_test_server server("HTTP/1.1 99 Too Low\r\n"
+				                         "Content-Length: 1\r\n"
+				                         "\r\n"
+				                         "b");
+
+				HttpTransport http;
+
+				bool exceptionThrown = false;
+
+				try
+				{
+					HttpResponse resp = http.get("127.0.0.1", server.port(), "/low");
+					BOOST_FAIL("#d64dac: status 99 unexpectedly accepted");
+				}
+				catch (const std::runtime_error&)
+				{
+					exceptionThrown = true;
+				}
+
+				BOOST_REQUIRE(exceptionThrown);
+			}
+			{
+				local_test_server server("HTTP/1.1 600 Too High\r\n"
+				                         "Content-Length: 1\r\n"
+				                         "\r\n"
+				                         "b");
+
+				HttpTransport http;
+
+				bool exceptionThrown = false;
+
+				try
+				{
+					HttpResponse resp = http.get("127.0.0.1", server.port(), "/high");
+					BOOST_FAIL("#046c8c: status 600 unexpectedly accepted");
+				}
+				catch (const std::runtime_error&)
+				{
+					exceptionThrown = true;
+				}
+
+				BOOST_REQUIRE(exceptionThrown);
+			}
+		}
+
+		static void test_non_numeric_status_rejected()
+		{
+			/*
+			A non-numeric status code must be rejected by the parser.
+			*/
+			local_test_server server("HTTP/1.1 abc def\r\n"
+			                         "Content-Length: 1\r\n"
+			                         "\r\n"
+			                         "b");
+
+			HttpTransport http;
+
+			bool exceptionThrown = false;
+
+			try
+			{
+				HttpResponse resp = http.get("127.0.0.1", server.port(), "/bad-status");
+				BOOST_FAIL("#776dac: non-numeric status unexpectedly accepted");
+			}
+			catch (const std::runtime_error&)
+			{
+				exceptionThrown = true;
+			}
+
+			BOOST_REQUIRE(exceptionThrown);
+		}
+
+		static void test_request_wire_format()
+		{
+			/*
+			Request serialization via Beast, end-to-end: Host carries the ephemeral port, User-Agent,
+			Accept and Connection: close are present, and no Content-Length: 0 is emitted
+			(prepare_payload() must not be called).
+			*/
+			local_test_server server("HTTP/1.1 200 OK\r\n"
+			                         "Content-Length: 2\r\n"
+			                         "\r\n"
+			                         "ok");
+
+			HttpTransport::Config config;
+			config.user_agent = "WireTest/1.0";
+			HttpTransport http(config);
+			HttpResponse resp = http.get("127.0.0.1", server.port(), "/wire?x=1");
+
+			BOOST_REQUIRE(resp.status_code == 200);
+			BOOST_REQUIRE(resp.body == "ok");
+
+			const std::string& request = server.last_request();
+			BOOST_REQUIRE(request.find("GET /wire?x=1 HTTP/1.1\r\n") != std::string::npos);
+			BOOST_REQUIRE(request.find("Host: 127.0.0.1:" + server.port() + "\r\n") != std::string::npos);
+			BOOST_REQUIRE(request.find("User-Agent: WireTest/1.0\r\n") != std::string::npos);
+			BOOST_REQUIRE(request.find("Accept: */*\r\n") != std::string::npos);
+			BOOST_REQUIRE(request.find("Connection: close\r\n") != std::string::npos);
+			BOOST_REQUIRE(request.find("Content-Length") == std::string::npos);
+			// The default-port Host case (no ":80") is the `port != "80"` branch in make_request();
+			// it cannot be exercised end-to-end without binding port 80 (unprivileged test run).
+		}
 
 };
 
 
-BOOST_AUTO_TEST_CASE(test_parse_http_response)
-{
-	test_HttpTransport::test_parse_http_response();
-}
-
-BOOST_AUTO_TEST_CASE(test_parse_http_response_invalid)
-{
-	test_HttpTransport::test_parse_http_response_invalid();
-}
-
-BOOST_AUTO_TEST_CASE(test_content_length_of_head)
-{
-	test_HttpTransport::test_content_length_of_head();
-}
 
 BOOST_AUTO_TEST_CASE(test_header_lookup)
 {
@@ -1369,27 +1350,34 @@ BOOST_AUTO_TEST_CASE(test_trailing_bytes_after_content_length_discarded)
 	test_HttpTransport::test_trailing_bytes_after_content_length_discarded();
 }
 
-BOOST_AUTO_TEST_CASE(test_parse_random_inputs)
+BOOST_AUTO_TEST_CASE(test_chunked_body_decoded)
 {
-	test_HttpTransport::test_parse_random_inputs();
+	test_HttpTransport::test_chunked_body_decoded();
+}
+
+BOOST_AUTO_TEST_CASE(test_duplicate_header_last_wins)
+{
+	test_HttpTransport::test_duplicate_header_last_wins();
+}
+
+BOOST_AUTO_TEST_CASE(test_colon_less_header_line_rejected)
+{
+	test_HttpTransport::test_colon_less_header_line_rejected();
+}
+
+BOOST_AUTO_TEST_CASE(test_status_code_out_of_range_rejected)
+{
+	test_HttpTransport::test_status_code_out_of_range_rejected();
+}
+
+BOOST_AUTO_TEST_CASE(test_non_numeric_status_rejected)
+{
+	test_HttpTransport::test_non_numeric_status_rejected();
+}
+
+BOOST_AUTO_TEST_CASE(test_request_wire_format)
+{
+	test_HttpTransport::test_request_wire_format();
 }
 #endif  // !FUZZER
 
-#ifdef FUZZER
-// fuzz_target.cc
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t *Data, size_t Size)
-{
-	try
-	{
-		std::string input(reinterpret_cast<const char*>(Data), Size);
-		HttpResponse resp = parse_http_response(input);
-		volatile auto sink = resp.body.size();
-	}
-	catch(...)
-	{
-
-	}
-
-	return 0;
-}
-#endif

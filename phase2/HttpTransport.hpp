@@ -6,7 +6,7 @@ HttpTransport - generic, reusable synchronous HTTP client (phase 2, plan step 1 
 
 Responsibilities (no knowledge of BitTorrent at all):
     - DNS resolve -> connect (try each endpoint) -> send request -> read full response
-    - parses the HTTP status line + headers
+    - parses the HTTP status line + headers with Boost.Beast (incremental parser)
     - returns body bytes
     - connect/read/write are each bounded by Asio timer deadlines (Config::connect_timeout /
       Config::read_timeout); the whole request is additionally bounded by Config::request_timeout as an overall
@@ -25,6 +25,11 @@ Usage:
 #include "Logging.hpp"
 
 #include <boost/asio.hpp>
+#include <boost/beast/core/flat_buffer.hpp>
+#include <boost/beast/http/empty_body.hpp>
+#include <boost/beast/http/parser.hpp>
+#include <boost/beast/http/serializer.hpp>
+#include <boost/beast/http/string_body.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -41,14 +46,6 @@ Usage:
 #include <system_error>
 #include <vector>
 
-#ifdef __unix__
-#   include <arpa/inet.h>  // htons (raw connect address)
-#   include <cerrno>       // errno, EINTR, EINPROGRESS (connect deadline)
-#   include <poll.h>       // poll(2), pollfd (bounded read/write deadlines)
-#   include <sys/socket.h> // sockaddr_storage, recv/send, MSG_NOSIGNAL
-#   include <sys/types.h>  // ssize_t
-#endif
-
 namespace
 {
 std::string to_lower(std::string s)
@@ -58,71 +55,6 @@ std::string to_lower(std::string s)
 		return static_cast<char>(std::tolower(c));
 	});
 	return s;
-}
-
-std::string trim(const std::string& s)
-{
-	const auto b = s.find_first_not_of(" \t\r\n");
-
-	if (b == std::string::npos)
-	{
-		return "";
-	}
-
-	const auto e = s.find_last_not_of(" \t\r\n");
-	return s.substr(b, e - b + 1);
-}
-
-// Returns the expected body size if a Content-Length header is present in the head, else nullopt (read until EOF).
-std::optional<std::size_t> content_length_of_head(const std::string& head)
-{
-	const auto lowered = to_lower(head);
-	std::size_t pos = 0;
-
-	while (true)
-	{
-		pos = lowered.find("content-length:", pos);
-
-		if (pos == std::string::npos)
-		{
-			return std::nullopt;
-		}
-
-		// Must start a header line, not be part of another name (e.g. "x-content-length:").
-		if (pos != 0 && lowered[pos - 1] != '\n')
-		{
-			pos += 1; // skip this occurrence and keep searching
-			continue;
-		}
-
-		// Take only that single header line, up to the next \r or \n.
-		const auto value_start = pos + 15; // strlen("content-length:")
-		auto eol = lowered.find_first_of("\r\n", value_start);
-
-		if (eol == std::string::npos)
-		{
-			eol = lowered.size();
-		}
-
-		const auto val = trim(lowered.substr(value_start, eol - value_start));
-		std::size_t idx = 0;
-
-		try
-		{
-			const auto n = std::stoull(val, &idx);
-
-			if (idx != val.size()) // trailing garbage like "123abc"
-			{
-				return std::nullopt;
-			}
-
-			return static_cast<std::size_t>(n);
-		}
-		catch (const std::exception&)
-		{
-			return std::nullopt;
-		}
-	}
 }
 
 // H1: request components come from the .torrent (attacker-controlled) and are spliced verbatim into the
@@ -195,126 +127,6 @@ struct HttpResponse
 	}
 };
 
-namespace
-{
-// Splits a raw "status line + headers + body" response into an HttpResponse.
-HttpResponse parse_http_response(const std::string& response)
-{
-	const auto head_end = response.find("\r\n\r\n");
-
-	if (head_end == std::string::npos)
-	{
-		throw std::runtime_error("#894d0d: malformed HTTP response: missing header terminator");
-	}
-
-	const std::string head = response.substr(0, head_end);
-	HttpResponse resp;
-	resp.body = response.substr(head_end + 4);
-
-	// --- status line -----------------------------------------------------
-	const auto nl = head.find('\n');
-
-	if (nl == std::string::npos)
-	{
-		throw std::runtime_error("#e2d45c: malformed HTTP response: missing status line");
-	}
-
-	const std::string status_line = trim(head.substr(0, nl));
-
-	if (status_line.rfind("HTTP/", 0) != 0)
-	{
-		throw std::runtime_error("#2af545: malformed HTTP status line: " + sanitize_for_logging(status_line));
-	}
-
-	const auto sp1 = status_line.find(' ');
-
-	if (sp1 == std::string::npos)
-	{
-		throw std::runtime_error("#e79bc8: malformed HTTP status line: " + sanitize_for_logging(status_line));
-	}
-
-	const std::string after_version = status_line.substr(sp1 + 1); // e.g. "200 OK" or just "200"
-	std::size_t parsed = 0;
-	unsigned long long code = 0;
-
-	try
-	{
-		code = std::stoull(after_version, &parsed);
-	}
-	catch (const std::exception&)
-	{
-		throw std::runtime_error("#8ffb68: malformed HTTP status line: " + sanitize_for_logging(status_line));
-	}
-
-	if (parsed == 0)
-	{
-		throw std::runtime_error("#1196a5: malformed HTTP status line: " + sanitize_for_logging(status_line));
-	}
-
-	// L6: a real HTTP status code is three digits in the range 100-599. stoull accepts values up to ULLONG_MAX, and
-	// casting those straight to int would wrap negative; reject out-of-range codes instead of storing them.
-	if (code < 100 || code > 599)
-	{
-		throw std::runtime_error("#a2f4c8: HTTP status code out of range: " + sanitize_for_logging(status_line));
-	}
-
-	resp.status_code = static_cast<int>(code); // safe: validated to fit in int above
-
-	if (parsed < after_version.size())
-	{
-		resp.reason_phrase = trim(after_version.substr(parsed));
-	}
-
-	// --- headers ----------------------------------------------------------
-	const std::string headers_part = head.substr(nl + 1);
-	std::size_t line_start = 0;
-
-	while (line_start < headers_part.size())
-	{
-		const auto eol = headers_part.find('\n', line_start);
-		const auto len = (eol == std::string::npos) ? headers_part.size() - line_start : eol - line_start;
-		const std::string line = trim(headers_part.substr(line_start, len));
-
-		line_start = (eol == std::string::npos) ? headers_part.size() : eol + 1;
-
-		if (line.empty())
-		{
-			continue; // skip blank lines
-		}
-
-		const auto colon = line.find(':');
-
-		if (colon == std::string::npos)
-		{
-			continue; // skip malformed header lines
-		}
-
-		resp.headers[to_lower(trim(line.substr(0, colon)))] = trim(line.substr(colon + 1)); // last one wins
-	}
-
-	// --- reject unsupported framing ------------------------------------------
-	if (const auto * te = resp.header("transfer-encoding"); te && to_lower(*te).find("chunked") != std::string::npos)
-	{
-		throw std::runtime_error("#37a52a: chunked transfer-encoding is not supported");
-	}
-
-	// --- body: clamp to Content-Length if declared -------------------------
-	// L5: bytes beyond the declared Content-Length are discarded (a malicious server can concatenate a second
-	// response after a complete one — response splitting). That is fail-safe for this client, but the tail must not
-	// vanish silently: log how many bytes were dropped so stricter reusers of HttpResponse can detect it. Note that
-	// with multiple Content-Length headers the FIRST valid one wins (content_length_of_head stops at the first
-	// parseable value); a garbage first value degrades to read-until-EOF, which is acceptable here and documented.
-	if (const auto cl = content_length_of_head(head); cl && resp.body.size() > *cl)
-	{
-		std::cerr << "#e5a1c7: response contained " << (resp.body.size() - *cl)
-		          << " trailing bytes beyond the declared Content-Length; they were discarded" << std::endl;
-		resp.body.resize(*cl);
-	}
-
-	return resp;
-}
-}
-
 class HttpTransport
 {
 	public:
@@ -324,8 +136,8 @@ class HttpTransport
 			std::chrono::milliseconds read_timeout{10000};   // bounds a single read/write operation, not the whole request
 			std::chrono::milliseconds request_timeout{30000}; // M2: overall wall-clock budget for the whole request (resolve+connect+write+read)
 			// L2: real tracker announce replies are < 100 KB, so the old 8 MiB default let a single malicious peer — or an
-			// uncapped fan-out of them — allocate hundreds of MB from small network input (parse_http_response() transiently
-			// doubles that while copying the body). The tracker-sized default below bounds per-response memory; raise it
+			// uncapped fan-out of them — allocate hundreds of MB from small network input. The tracker-sized default below
+			// bounds per-response memory; raise it
 			// explicitly when larger responses are expected, and cap the number of concurrent in-flight requests at the
 			// caller level (this class is stateless across requests and cannot count them itself).
 			std::size_t max_response_size = 1 * 1024 * 1024; // hard cap on total response bytes per request
@@ -355,7 +167,7 @@ class HttpTransport
 		// individual read under read_timeout cannot pin the session indefinitely. on_complete is invoked at most once, with
 		// a non-null exception_ptr on failure (URL/parse errors included) and the parsed HttpResponse on success.
 		//
-		// L7 thread-safety contract: an in-flight AsyncSession holds unsynchronized state (response buffer, scan state,
+		// L7 thread-safety contract: an in-flight AsyncSession holds unsynchronized state (parser, staging buffer,
 		// phase, completed flag, timer generation). It is safe ONLY if all of its operations are dispatched from a single
 		// thread — i.e. the caller must run this io_context on exactly one thread while any request issued through it is
 		// in flight (one io.run() per thread, or a dedicated worker thread; never call io_context::run() concurrently
@@ -371,17 +183,6 @@ class HttpTransport
 	private:
 		Config m_config;
 
-		// L1: incremental scan state for response_complete(): the "\r\n\r\n" search resumes where it left off and the
-		// Content-Length is parsed exactly once, so each byte of a large header block is scanned O(1) times instead of
-		// being re-scanned from zero on every read chunk (which made completion detection quadratic in head size).
-		struct ResponseScanState
-		{
-			std::size_t search_from = 0; // resume the "\r\n\r\n" search here (a match starting earlier was already ruled out)
-			bool head_found = false;
-			std::size_t head_end = 0;    // position of "\r\n\r\n", valid once head_found
-			std::optional<std::size_t> content_length{}; // parsed once the head is complete (nullopt = absent/malformed)
-		};
-
 		// Per-request state shared by all in-flight callbacks so none of them can dangle.
 		struct AsyncSession
 		{
@@ -394,8 +195,11 @@ class HttpTransport
 			std::string host; // for error messages only
 			std::string port; // for error messages only
 			std::string request;
-			std::string response;
-			ResponseScanState scan; // L1: incremental completion-scan state for this session's response buffer
+			// Incremental Beast parser: each read chunk is fed straight into it (no accumulated response string).
+			// The flat_buffer stages bytes the parser has not yet consumed (e.g. a partial line split across reads).
+			boost::beast::http::response_parser<boost::beast::http::string_body> parser;
+			boost::beast::flat_buffer staging;
+			std::size_t total_received = 0; // manual head+body cap, checked on every chunk
 			char buf[8192] {};
 			std::vector<boost::asio::ip::tcp::endpoint> endpoints;
 			std::size_t endpoint_index = 0;
@@ -432,12 +236,9 @@ class HttpTransport
 		static void async_start_write(const std::shared_ptr<AsyncSession>& session);
 		static void async_start_read(const std::shared_ptr<AsyncSession>& session);
 		static void async_finish(const std::shared_ptr<AsyncSession>& session);
-		static boost::system::error_code connect_with_timeout(boost::asio::ip::tcp::socket& socket, const boost::asio::ip::tcp::endpoint& ep, std::chrono::milliseconds timeout);
-
-		// Throws once the accumulated response exceeds max_response_size or declares an unsatisfiable Content-Length;
-		// returns true when a declared Content-Length has been fully received (a response without one completes at EOF).
-		static bool response_complete(const std::string& response, const std::size_t max_response_size, ResponseScanState& scan);
-
+		static void async_feed_parser(const std::shared_ptr<AsyncSession>& session);
+		static void async_deliver_parser_error(const std::shared_ptr<AsyncSession>& session, const boost::beast::error_code& ec);
+		static HttpResponse async_response_from_parser(const std::shared_ptr<AsyncSession>& session);
 };
 
 inline HttpResponse HttpTransport::get(const std::string& host, const std::string& port, const std::string& path_and_query) const
@@ -469,51 +270,6 @@ inline HttpResponse HttpTransport::get(const std::string& host, const std::strin
 }
 
 
-// Shared by the sync read loops (unix and non-unix) and the async read handler: throws once the accumulated response
-// exceeds max_response_size or declares an unsatisfiable Content-Length; returns true when a declared Content-Length
-// has been fully received. A response without one is only complete at EOF, which the caller detects.
-// L1: scan carries incremental state across calls so each byte of the buffer is scanned O(1) times overall: the
-// "\r\n\r\n" search resumes at scan.search_from (a 4-byte match starting before that offset was fully inside an
-// earlier buffer and would already have been found, so resuming can never miss one), and the Content-Length is parsed
-// exactly once when the head first becomes complete instead of re-copying/re-lowercasing the whole head on every chunk.
-inline bool HttpTransport::response_complete(const std::string& response, const std::size_t max_response_size, ResponseScanState& scan)
-{
-	if (response.size() > max_response_size)
-	{
-		throw std::runtime_error("#d4211d: response exceeds max_response_size (" + std::to_string(max_response_size) + " bytes)");
-	}
-
-	if (!scan.head_found)
-	{
-		const auto head_end = response.find("\r\n\r\n", scan.search_from);
-
-		if (head_end == std::string::npos)
-		{
-			// No terminator yet: only the last 3 bytes could be the start of a "\r\n\r\n" that completes in future data.
-			scan.search_from = (response.size() > 3) ? response.size() - 3 : 0;
-			return false; // header not complete yet
-		}
-
-		scan.head_found = true;
-		scan.head_end = head_end;
-		scan.content_length = content_length_of_head(response.substr(0, head_end)); // parsed exactly once (L1)
-	}
-
-	const auto body_start = scan.head_end + 4;
-
-	// M1: a declared Content-Length above the configured cap can never be satisfied within the read budget (and
-	// would overflow size_t arithmetic), so reject it up front instead of reading on.
-	if (scan.content_length.has_value() && *scan.content_length > max_response_size)
-	{
-		throw std::runtime_error("#6fff34: Content-Length exceeds max_response_size");
-	}
-
-	// Done once the declared Content-Length is fully received. Checked arithmetic: subtracting body_start
-	// (guarded by response.size() >= body_start) can never overflow, unlike the old `body_start + *content_length`
-	// which wrapped for huge declared lengths and broke out early. Without one we rely on "Connection: close" and
-	// keep reading until EOF (bounded by max_response_size).
-	return scan.content_length.has_value() && response.size() >= body_start && *scan.content_length <= response.size() - body_start;
-}
 
 
 inline HttpResponse HttpTransport::get(const std::string& url) const
@@ -607,12 +363,54 @@ inline std::string HttpTransport::make_request(const std::string& host, const st
 		host_header += ":" + port;
 	}
 
-	return std::string("GET ") + path + " HTTP/1.1\r\n" +
-	       "Host: " + host_header + "\r\n" +
-	       "User-Agent: " + user_agent + "\r\n" +
-	       "Accept: */*\r\n" +
-	       "Connection: close\r\n" +
-	       "\r\n";
+	// Serialize with Beast instead of string concatenation. No prepare_payload(): it would add
+	// Content-Length: 0, changing the wire format. Exactly the five headers above, nothing more.
+	boost::beast::http::request<boost::beast::http::empty_body> req;
+	req.method(boost::beast::http::verb::get);
+	req.target(path);
+	req.version(11);
+	req.set(boost::beast::http::field::host, host_header);
+	req.set(boost::beast::http::field::user_agent, user_agent);
+	req.set(boost::beast::http::field::accept, "*/*");
+	req.set(boost::beast::http::field::connection, "close");
+
+	boost::beast::http::serializer<true, boost::beast::http::empty_body> ser(req);
+	std::string out;
+	boost::system::error_code ec;
+
+	while (!ser.is_done())
+	{
+		std::size_t visited = 0;
+
+		ser.next(ec, [&](const boost::system::error_code & visit_ec, const auto & buffers)
+		{
+			if (visit_ec)
+			{
+				ec = visit_ec;
+				return;
+			}
+
+			visited = boost::beast::buffer_bytes(buffers);
+
+			for (const auto& buffer : buffers)
+			{
+				const auto* data = static_cast<const char*>(buffer.data());
+				out.append(data, static_cast<std::size_t>(buffer.size()));
+			}
+		});
+
+		if (ec)
+		{
+			throw std::runtime_error("#21ad84: failed to serialize HTTP request: " + sanitize_for_logging(ec.message()));
+		}
+
+		if (visited > 0)
+		{
+			ser.consume(visited);
+		}
+	}
+
+	return out;
 }
 
 inline void HttpTransport::async_deliver(const std::shared_ptr<AsyncSession>& session, std::exception_ptr ex, HttpResponse resp)
@@ -742,6 +540,100 @@ inline void HttpTransport::async_start_write(const std::shared_ptr<AsyncSession>
 	});
 }
 
+inline void HttpTransport::async_deliver_parser_error(const std::shared_ptr<AsyncSession>& session, const boost::beast::error_code& ec)
+{
+	// Any Beast parse failure (bad status line, bad header, bad/duplicate/conflicting Content-Length,
+	// body_limit_exceeded, overflow, ...) becomes a generic runtime_error: raw remote text is never embedded.
+	// body_limit / header_limit keep their own codes so the M1/L2 regressions stay distinguishable.
+	if (ec == boost::beast::http::error::body_limit)
+	{
+		async_deliver(session, std::make_exception_ptr(std::runtime_error("#6fff34: Content-Length exceeds max_response_size")));
+		return;
+	}
+
+	if (ec == boost::beast::http::error::header_limit)
+	{
+		async_deliver(session, std::make_exception_ptr(std::runtime_error("#6672b6: HTTP response header exceeds max_response_size")));
+		return;
+	}
+
+	async_deliver(session, std::make_exception_ptr(std::runtime_error("#a8e3b7: malformed HTTP response: " + sanitize_for_logging(ec.message()))));
+}
+
+inline HttpResponse HttpTransport::async_response_from_parser(const std::shared_ptr<AsyncSession>& session)
+{
+	const auto& msg = session->parser.get();
+
+	// L6: a real HTTP status code is three digits in the range 100-599. The parser accepts any 3-digit
+	// value (and result() would map unknown codes to status::unknown), so validate the raw code here.
+	const auto code = msg.result_int();
+
+	if (code < 100 || code > 599)
+	{
+		throw std::runtime_error("#a2f4c8: HTTP status code out of range");
+	}
+
+	HttpResponse resp;
+	resp.status_code = static_cast<int>(code); // safe: validated to fit in int above
+	resp.reason_phrase = std::string(msg.reason());
+	resp.body = msg.body(); // string_body::value()
+
+	// Iterate in wire order, overwriting on duplicates (last wins), keys lowercased.
+	for (const auto& field : msg.base())
+	{
+		resp.headers[to_lower(std::string(field.name_string()))] = std::string(field.value());
+	}
+
+	return resp;
+}
+
+inline void HttpTransport::async_feed_parser(const std::shared_ptr<AsyncSession>& session)
+{
+	// Feed the staged bytes to the parser. put() returns the number of octets consumed; any remainder
+	// (e.g. a partial line split across reads) stays staged for the next chunk.
+	boost::system::error_code ec;
+	const auto consumed = session->parser.put(session->staging.data(), ec);
+
+	if (ec && ec != boost::beast::http::error::need_more)
+	{
+		async_deliver_parser_error(session, ec);
+		return;
+	}
+
+	session->staging.consume(consumed);
+
+	// put() reports need_more even when it consumed everything and completed the message
+	// (e.g. a Content-Length body that ends exactly at the buffer end), so is_done() must
+	// be checked before treating need_more as "read more".
+	if (session->parser.is_done())
+	{
+		// L5: bytes beyond a complete (Content-Length-delimited) response are discarded, but the drop
+		// must not vanish silently: log how many bytes were dropped so stricter reusers can detect it.
+		const auto trailing = boost::beast::buffer_bytes(session->staging.data());
+
+		if (trailing > 0)
+		{
+			std::cerr << "#e5a1c7: response contained " << trailing
+			          << " trailing bytes beyond the declared Content-Length; they were discarded" << std::endl;
+		}
+
+		async_finish(session);
+		return;
+	}
+
+	// Incomplete message (need_more, or a non-eager stop at a structured element):
+	// keep the unconsumed tail staged and read more.
+	// M2: a slow-drip server that keeps every individual read under read_timeout can still pin this loop
+	// indefinitely; abort once the overall request budget is exceeded (complete responses finish above).
+	if (std::chrono::steady_clock::now() > session->deadline)
+	{
+		async_deliver(session, std::make_exception_ptr(std::system_error(boost::asio::error::make_error_code(boost::asio::error::timed_out), "request exceeded the total time budget")));
+		return;
+	}
+
+	async_start_read(session); // read the next chunk (re-arms the timeout)
+}
+
 inline void HttpTransport::async_start_read(const std::shared_ptr<AsyncSession>& session)
 {
 	session->phase = AsyncSession::Phase::Reading;
@@ -754,9 +646,32 @@ inline void HttpTransport::async_start_read(const std::shared_ptr<AsyncSession>&
 			return; // a timeout already delivered the result
 		}
 
-		if (ec == boost::asio::error::eof) // peer closed the connection: response complete
+		if (ec == boost::asio::error::eof)
 		{
-			async_finish(session);
+			// Peer closed the connection. A Content-Length/chunked response must already be complete;
+			// a close-delimited body (no Content-Length, no chunked) only becomes complete on EOF.
+			if (session->parser.is_done())
+			{
+				async_finish(session);
+				return;
+			}
+
+			boost::system::error_code eof_ec;
+			session->parser.put_eof(eof_ec);
+
+			if (eof_ec)
+			{
+				async_deliver(session, std::make_exception_ptr(std::runtime_error("#d40adc: truncated HTTP response: connection closed before the response was complete")));
+				return;
+			}
+
+			if (session->parser.is_done())
+			{
+				async_finish(session);
+				return;
+			}
+
+			async_deliver(session, std::make_exception_ptr(std::runtime_error("#b556e9: truncated HTTP response: connection closed before the response was complete")));
 			return;
 		}
 
@@ -766,35 +681,24 @@ inline void HttpTransport::async_start_read(const std::shared_ptr<AsyncSession>&
 			return;
 		}
 
-		session->response.append(session->buf, n);
+		// Manual head+body cap: bounds head and body together, preserving the L1/L2 behaviour.
+		session->total_received += n;
 
-		bool complete = false;
-
-		try
+		if (session->total_received > session->max_response_size)
 		{
-			complete = response_complete(session->response, session->max_response_size, session->scan); // L1: incremental scan
-		}
-		catch (...)
-		{
-			async_deliver(session, std::current_exception()); // over-size (#d4211d) or unsatisfiable Content-Length (M1, #6fff34)
+			async_deliver(session, std::make_exception_ptr(std::runtime_error("#d4211d: response exceeds max_response_size (" + std::to_string(session->max_response_size) + " bytes)")));
 			return;
 		}
 
-		if (complete)
-		{
-			async_finish(session);
-			return;
-		}
+		// Stage the chunk and feed the parser. put() may leave a partial line unconsumed, so the
+		// staging buffer (not a fresh put() on the raw chunk) is the parser's input.
+		// prepare() returns the writable tail (after any unconsumed staged bytes); writing
+		// through data() instead would clobber the staged tail.
+		auto writable = session->staging.prepare(n);
+		std::memcpy(static_cast<char*>(writable.data()), session->buf, n);
+		session->staging.commit(n);
 
-		// M2: a slow-drip server that keeps every individual read under read_timeout can still pin this loop
-		// indefinitely; abort once the overall request budget is exceeded (complete responses finish above).
-		if (std::chrono::steady_clock::now() > session->deadline)
-		{
-			async_deliver(session, std::make_exception_ptr(std::system_error(boost::asio::error::make_error_code(boost::asio::error::timed_out), "request exceeded the total time budget")));
-			return;
-		}
-
-		async_start_read(session); // read the next chunk (re-arms the timeout)
+		async_feed_parser(session);
 	});
 }
 
@@ -805,7 +709,7 @@ inline void HttpTransport::async_finish(const std::shared_ptr<AsyncSession>& ses
 
 	try
 	{
-		async_deliver(session, nullptr, parse_http_response(session->response));
+		async_deliver(session, nullptr, async_response_from_parser(session));
 	}
 	catch (...)
 	{
@@ -835,6 +739,15 @@ inline void HttpTransport::async_get(boost::asio::io_context& io, const std::str
 		return;
 	}
 
+	// Bound the parser before any bytes are read: body_limit rejects an oversized declared
+	// Content-Length as soon as the head is parsed (M1); header_limit bounds the head itself.
+	// The manual total_received cap in async_start_read bounds head+body together.
+	// eager(true): keep parsing across structured elements within one put() so a complete
+	// message is detected (and trailing bytes left unconsumed) in a single feed.
+	session->parser.body_limit(static_cast<std::uint64_t>(m_config.max_response_size));
+	session->parser.header_limit(static_cast<std::uint32_t>(m_config.max_response_size));
+	session->parser.eager(true);
+
 	async_start_resolve(session);
 }
 
@@ -860,6 +773,15 @@ inline void HttpTransport::async_get(boost::asio::io_context& io, const std::str
 		async_deliver(session, std::current_exception());
 		return;
 	}
+
+	// Bound the parser before any bytes are read: body_limit rejects an oversized declared
+	// Content-Length as soon as the head is parsed (M1); header_limit bounds the head itself.
+	// The manual total_received cap in async_start_read bounds head+body together.
+	// eager(true): keep parsing across structured elements within one put() so a complete
+	// message is detected (and trailing bytes left unconsumed) in a single feed.
+	session->parser.body_limit(static_cast<std::uint64_t>(m_config.max_response_size));
+	session->parser.header_limit(static_cast<std::uint32_t>(m_config.max_response_size));
+	session->parser.eager(true);
 
 	async_start_resolve(session);
 }
