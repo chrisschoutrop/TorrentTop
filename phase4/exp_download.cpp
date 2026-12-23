@@ -1,3 +1,4 @@
+#include "../phase1/BencodeParser.hpp"
 #include "DownloadSession.hpp"
 
 #include <algorithm>
@@ -58,19 +59,6 @@ std::string bencode_bytes(std::span<const std::byte> value)
 	return out;
 }
 
-std::vector<std::byte> string_to_bytes(const std::string& text)
-{
-	std::vector<std::byte> bytes;
-	bytes.resize(text.size());
-
-	for (size_t i = 0; i < text.size(); ++i)
-	{
-		bytes[i] = static_cast<std::byte>(text[i]);
-	}
-
-	return bytes;
-}
-
 std::vector<std::byte> piece_hashes(const std::vector<std::byte>& content, uint64_t piece_length)
 {
 	std::vector<std::byte> hashes;
@@ -99,7 +87,7 @@ TorrentInfo build_synthetic_torrent(const std::vector<std::byte>& content)
 	torrent += bencode_string("info") + info;
 	torrent += "e";
 
-	return parse_torrent(string_to_bytes(torrent));
+	return parse_torrent(bencode_detail::string_to_bytes(torrent));
 }
 
 std::vector<std::vector<std::byte>> split_pieces(const std::vector<std::byte>& content)

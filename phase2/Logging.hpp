@@ -11,6 +11,7 @@ escapes. \r -> "\\r", \n -> "\\n", any other byte < 0x20 or == 0x7F -> "\xNN"; p
 Header-only: all definitions are inline. Shared by HttpTransport and TrackerClient (previously duplicated verbatim).
 */
 
+#include <format>
 #include <string>
 
 inline std::string sanitize_for_logging(const std::string& s)
@@ -32,10 +33,7 @@ inline std::string sanitize_for_logging(const std::string& s)
 		}
 		else if (c < 0x20 || c == 0x7F)
 		{
-			static constexpr char kHex[] = "0123456789ABCDEF";
-			out += "\\x";
-			out += kHex[c >> 4];
-			out += kHex[c & 0xF];
+			out += std::format("\\x{:02X}", static_cast<unsigned int>(c));
 		}
 		else
 		{

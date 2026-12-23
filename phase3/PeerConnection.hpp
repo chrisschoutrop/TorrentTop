@@ -12,6 +12,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <boost/asio.hpp>
@@ -390,54 +391,29 @@ class PeerConnection
 
 		static bool is_private_v4(const boost::asio::ip::address_v4& v4)
 		{
+			// Single table-driven helper for all non-public IPv4 ranges.
+			// address_v4::is_private() and boost::ip::address_range do not
+			// exist in this Boost 1.90 install (probe-verified), so the mask
+			// checks are centralised here instead of duplicated.
+			static constexpr std::pair<uint32_t, uint32_t> kRanges[] =
+			{
+				{0x7F000000u, 0xFF000000u}, // 127.0.0.0/8 (loopback)
+				{0x00000000u, 0xFF000000u}, // 0.0.0.0/8 ("this network")
+				{0x0A000000u, 0xFF000000u}, // 10.0.0.0/8
+				{0xAC100000u, 0xFFF00000u}, // 172.16.0.0/12
+				{0xC0A80000u, 0xFFFF0000u}, // 192.168.0.0/16
+				{0xA9FE0000u, 0xFFFF0000u}, // 169.254.0.0/16 (link-local)
+				{0x64400000u, 0xFFC00000u}, // 100.64.0.0/10 (CGNAT)
+				{0xE0000000u, 0xF0000000u}, // 224.0.0.0/4 (multicast)
+				{0xF0000000u, 0xF0000000u}, // 240.0.0.0/4 (reserved / broadcast)
+			};
+
 			const uint32_t addr = v4.to_uint();
 
-			if ((addr & 0xFF000000u) == 0x7F000000u)
+			return std::any_of(std::begin(kRanges), std::end(kRanges), [addr](const std::pair<uint32_t, uint32_t>& range)
 			{
-				return true; // 127.0.0.0/8 (loopback)
-			}
-
-			if ((addr & 0xFF000000u) == 0x00000000u)
-			{
-				return true; // 0.0.0.0/8 ("this network")
-			}
-
-			if ((addr & 0xFF000000u) == 0x0A000000u)
-			{
-				return true; // 10.0.0.0/8
-			}
-
-			if ((addr & 0xFFF00000u) == 0xAC100000u)
-			{
-				return true; // 172.16.0.0/12
-			}
-
-			if ((addr & 0xFFFF0000u) == 0xC0A80000u)
-			{
-				return true; // 192.168.0.0/16
-			}
-
-			if ((addr & 0xFFFF0000u) == 0xA9FE0000u)
-			{
-				return true; // 169.254.0.0/16 (link-local)
-			}
-
-			if ((addr & 0xFFC00000u) == 0x64400000u)
-			{
-				return true; // 100.64.0.0/10 (CGNAT)
-			}
-
-			if ((addr & 0xF0000000u) == 0xE0000000u)
-			{
-				return true; // 224.0.0.0/4 (multicast)
-			}
-
-			if ((addr & 0xF0000000u) == 0xF0000000u)
-			{
-				return true; // 240.0.0.0/4 (reserved / broadcast)
-			}
-
-			return false;
+				return (addr & range.second) == range.first;
+			});
 		}
 
 #if defined(__unix__) || defined(__APPLE__)

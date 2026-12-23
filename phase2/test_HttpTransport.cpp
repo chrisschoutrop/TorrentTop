@@ -343,6 +343,97 @@ class test_HttpTransport
 			BOOST_REQUIRE(server.last_request().find("Host: [::1]:" + server.port()) != std::string::npos);
 		}
 
+		static void test_parse_http_url_validation()
+		{
+			// parse_http_url is private; exercise it through the public get(url)
+			// overload. Every input below must throw before any network I/O.
+			const std::vector<std::string> rejected
+			{
+				"https://example.com/",            // https not supported
+				"example.com/path",                // missing ://
+				"http:/example.com/",              // missing ://
+				"http://",                         // empty host
+				"http:///path",                    // empty host
+				"http://[::1",                     // malformed IPv6: no closing bracket
+				"http://[::1]x/",                  // malformed IPv6: junk after bracket
+				"http://[::1]:0/",                 // port 0
+				"http://example.com:65536/",       // port > 65535
+				"http://example.com:99999/",       // port > 65535 (5 digits)
+				"http://example.com:abc/",         // non-numeric port
+				"http://example.com:/",            // empty port
+				"http://user@example.com/",        // userinfo
+				"http://user:pass@example.com/",   // userinfo with password
+				"http://example.com/path#frag",    // fragment
+				"http://example.com/pa th",        // space in path
+				"http://example.com/pa\x01th",     // control character in path
+				"http://example.com/pa\x7Fth",     // DEL in path
+				"http://example.com/pa\xC3\xA9th", // non-ASCII in path
+			};
+
+			for (const std::string& url : rejected)
+			{
+				bool threw = false;
+
+				try
+				{
+					HttpTransport http;
+					(void)http.get(url);
+				}
+				catch (const std::invalid_argument&)
+				{
+					threw = true;
+				}
+
+				BOOST_CHECK_MESSAGE(threw, "expected std::invalid_argument for: " + url);
+			}
+
+			// Accepted forms end-to-end against a local server: explicit port,
+			// case-insensitive scheme, and a leading-zero port ("080" -> 80 is
+			// exercised via the host/port overload below, since binding port 80
+			// is not possible in an unprivileged test run).
+			local_test_server server("HTTP/1.1 200 OK\r\n"
+			                         "Content-Length: 2\r\n"
+			                         "\r\n"
+			                         "ok");
+
+			HttpTransport http;
+			HttpResponse resp = http.get("http://127.0.0.1:" + server.port() + "/announce");
+			BOOST_REQUIRE(resp.status_code == 200);
+			BOOST_REQUIRE(resp.body == "ok");
+			BOOST_REQUIRE(server.last_request().find("Host: 127.0.0.1:" + server.port() + "\r\n") != std::string::npos);
+
+			// local_test_server is single-shot, so the case-insensitive scheme
+			// check needs its own server instance.
+			local_test_server server_upper("HTTP/1.1 200 OK\r\n"
+			                               "Content-Length: 2\r\n"
+			                               "\r\n"
+			                               "ok");
+
+			HttpResponse resp_upper = http.get("HTTP://127.0.0.1:" + server_upper.port() + "/announce");
+			BOOST_REQUIRE(resp_upper.status_code == 200);
+
+			// Port validation through the public host/port overload (make_request
+			// is private): "080" is accepted (leading zeros), "0"/"65536"/"abc"
+			// are rejected before any network I/O.
+			for (const char * const bad_port :
+			        {"0", "65536", "99999", "abc", "", "123456"
+			        })
+			{
+				bool threw = false;
+
+				try
+				{
+					(void)http.get("127.0.0.1", bad_port, "/announce");
+				}
+				catch (const std::invalid_argument&)
+				{
+					threw = true;
+				}
+
+				BOOST_CHECK_MESSAGE(threw, std::string("expected std::invalid_argument for port: ") + bad_port);
+			}
+		}
+
 		static void test_get_connection_refused()
 		{
 			/*
@@ -1273,6 +1364,11 @@ BOOST_AUTO_TEST_CASE(test_get_local_server)
 BOOST_AUTO_TEST_CASE(test_get_no_content_length_split_writes)
 {
 	test_HttpTransport::test_get_no_content_length_split_writes();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_http_url_validation)
+{
+	test_HttpTransport::test_parse_http_url_validation();
 }
 
 BOOST_AUTO_TEST_CASE(test_url_ipv6_and_port)

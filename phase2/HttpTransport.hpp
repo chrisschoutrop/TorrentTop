@@ -24,6 +24,7 @@ Usage:
 
 #include "Logging.hpp"
 
+#include <boost/algorithm/string.hpp>
 #include <boost/asio.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
 #include <boost/beast/http/empty_body.hpp>
@@ -32,7 +33,7 @@ Usage:
 #include <boost/beast/http/string_body.hpp>
 
 #include <algorithm>
-#include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstring>
 #include <exception>
@@ -43,6 +44,7 @@ Usage:
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -50,10 +52,9 @@ namespace
 {
 std::string to_lower(std::string s)
 {
-	std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c)
-	{
-		return static_cast<char>(std::tolower(c));
-	});
+	// ASCII-only use (scheme and header names); boost::algorithm::to_lower
+	// lowercases in place and leaves non-ASCII bytes untouched.
+	boost::algorithm::to_lower(s);
 	return s;
 }
 
@@ -95,19 +96,53 @@ bool is_safe_port(const std::string& port)
 		return false;
 	}
 
-	int value = 0; // at most 99999: cannot overflow int
+	// std::from_chars: digits only (no sign, no whitespace), leading zeros
+	// accepted ("080" -> 80); the full-consumption check rejects any
+	// non-digit suffix. At most 99999, so no overflow is possible.
+	int value = 0;
+	const char* const first = port.data();
+	const char* const last = first + port.size();
+	const std::from_chars_result result = std::from_chars(first, last, value);
 
-	for (char ch : port)
+	return result.ec == std::errc() && result.ptr == last && value >= 1 && value <= 65535;
+}
+}
+
+namespace
+{
+// Splits the authority of a URL into host/port, preserving the pre-Boost.URL
+// bracket semantics: a leading '[' requires a closing ']' followed by end or
+// ':port' (#3e78d5 / #3c2f78), and brackets are stripped for the resolver.
+// Returns false when the authority is not a bracketed literal (caller then
+// splits on the last ':'). The port is returned verbatim; is_safe_port()
+// validates it downstream.
+bool split_bracketed_authority(const std::string& authority, const std::string& url, std::string& host, std::string& port)
+{
+	if (authority.empty() || authority.front() != '[')
 	{
-		if (ch < '0' || ch > '9') // digits only
-		{
-			return false;
-		}
-
-		value = value * 10 + (ch - '0');
+		return false;
 	}
 
-	return value >= 1 && value <= 65535;
+	const auto close_bracket = authority.find(']');
+
+	if (close_bracket == std::string::npos)
+	{
+		throw std::invalid_argument("#3e78d5: malformed IPv6 literal in URL: " + sanitize_for_logging(url));
+	}
+
+	host = authority.substr(1, close_bracket - 1); // strip brackets for resolver.resolve
+
+	if (authority.size() > close_bracket + 1)
+	{
+		if (authority[close_bracket + 1] != ':')
+		{
+			throw std::invalid_argument("#3c2f78: malformed IPv6 literal in URL: " + sanitize_for_logging(url));
+		}
+
+		port = authority.substr(close_bracket + 2);
+	}
+
+	return true;
 }
 }
 
@@ -278,8 +313,14 @@ inline HttpResponse HttpTransport::get(const std::string& url) const
 	return get(parts.host, parts.port, parts.path);
 }
 
+
 // Splits "http://host[:port]/path[?query]" into host/port/path. Throws std::invalid_argument for a non-http
 // scheme or a malformed IPv6 literal; the port defaults to "80" and the path always starts with '/'.
+// Boost.URL parsing was probed but is compiled-library-only here (no libboost_url, no
+// CMake config), so the raw-text splitting is kept; the port is validated with std::from_chars via
+// is_safe_port(). Every security validation is re-applied here and in make_request(): scheme,
+// userinfo/fragment rejection, host safety, port digits/range, and path safety. The path is
+// preserved verbatim (never decoded or re-encoded).
 inline HttpTransport::UrlParts HttpTransport::parse_http_url(const std::string& url)
 {
 	const auto scheme_end = url.find("://");
@@ -289,40 +330,55 @@ inline HttpTransport::UrlParts HttpTransport::parse_http_url(const std::string& 
 		throw std::invalid_argument("#89b33e: only http:// URLs are supported: " + sanitize_for_logging(url));
 	}
 
+	// Authority runs to the next '/', '?' or '#'. The scheme check above
+	// guarantees "://" is present.
 	const std::string rest = url.substr(scheme_end + 3);
-	const auto slash = rest.find('/');
-	const std::string hostport = (slash == std::string::npos) ? rest : rest.substr(0, slash);
-	const std::string path = (slash == std::string::npos) ? "/" : rest.substr(slash);
+	const auto authority_end = rest.find_first_of("/?#");
+	const std::string authority = (authority_end == std::string::npos) ? rest : rest.substr(0, authority_end);
 
-	std::string host = hostport;
+	// Userinfo ('@' in the authority) and fragments ('#') are never used by
+	// this client; reject them explicitly rather than letting them leak
+	// into the host or path.
+	if (authority.find('@') != std::string::npos || url.find('#', scheme_end + 3) != std::string::npos)
+	{
+		throw std::invalid_argument("#1a2b3c: userinfo and fragments are not supported in HTTP URLs: " + sanitize_for_logging(url));
+	}
+
+	std::string host;
 	std::string port = "80"; // default HTTP port
 
-	if (!host.empty() && host.front() == '[')
+	if (!split_bracketed_authority(authority, url, host, port))
 	{
-		// Bracketed IPv6 literal, e.g. "[::1]" or "[2001:db8::1]:6969".
-		const auto close_bracket = host.find(']');
+		host = authority;
 
-		if (close_bracket == std::string::npos)
+		if (const auto colon = host.rfind(':'); colon != std::string::npos)
 		{
-			throw std::invalid_argument("#3e78d5: malformed IPv6 literal in URL: " + sanitize_for_logging(url));
-		}
-
-		host = host.substr(1, close_bracket - 1); // strip brackets for resolver.resolve
-
-		if (hostport.size() > close_bracket + 1)
-		{
-			if (hostport[close_bracket + 1] != ':')
-			{
-				throw std::invalid_argument("#3c2f78: malformed IPv6 literal in URL: " + sanitize_for_logging(url));
-			}
-
-			port = hostport.substr(close_bracket + 2);
+			port = host.substr(colon + 1);
+			host.resize(colon);
 		}
 	}
-	else if (const auto colon = host.rfind(':'); colon != std::string::npos)
+
+	// Path/query: verbatim from the raw text, defaulting to "/" when absent.
+	std::string path = "/";
+
+	if (authority_end != std::string::npos && rest[authority_end] == '/')
 	{
-		port = host.substr(colon + 1);
-		host.resize(colon);
+		path = rest.substr(authority_end);
+	}
+
+	if (!is_safe_host(host))
+	{
+		throw std::invalid_argument("#4f8e2d: unsafe host in HTTP request");
+	}
+
+	if (!is_safe_port(port))
+	{
+		throw std::invalid_argument("#7c3a91: unsafe port in HTTP request (numeric 1-5 digits only)");
+	}
+
+	if (!is_safe_request_component(path))
+	{
+		throw std::invalid_argument("#b56d0e: unsafe characters in HTTP request path");
 	}
 
 	return UrlParts{host, port, path};
@@ -335,19 +391,19 @@ inline std::string HttpTransport::make_request(const std::string& host, const st
 	// of the message on purpose: remote text must not be embedded in exceptions verbatim.
 	if (!is_safe_host(host))
 	{
-		throw std::invalid_argument("#4f8e2d: unsafe host in HTTP request");
+		throw std::invalid_argument("#c66c86: unsafe host in HTTP request");
 	}
 
 	if (!is_safe_port(port))
 	{
-		throw std::invalid_argument("#7c3a91: unsafe port in HTTP request (numeric 1-5 digits only)");
+		throw std::invalid_argument("#a17815: unsafe port in HTTP request (numeric 1-5 digits only)");
 	}
 
 	const std::string path = (path_and_query.empty() || path_and_query.front() != '/') ? "/" + path_and_query : path_and_query;
 
 	if (!is_safe_request_component(path))
 	{
-		throw std::invalid_argument("#b56d0e: unsafe characters in HTTP request path");
+		throw std::invalid_argument("#900f1c: unsafe characters in HTTP request path");
 	}
 
 	// Host header per RFC 7230: bracket IPv6 literals and include the port unless it is the default.

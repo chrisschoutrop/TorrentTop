@@ -2,12 +2,14 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <iostream>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "../phase1/BencodeParser.hpp"
 #include "PeerConnection.hpp"
 #include "PieceAssembler.hpp"
 #include "TorrentInfo.hpp"
@@ -62,30 +64,14 @@ std::string bencode_bytes(std::span<const std::byte> value)
 	return out;
 }
 
-std::vector<std::byte> string_to_bytes(const std::string& text)
-{
-	std::vector<std::byte> bytes;
-	bytes.resize(text.size());
-
-	for (size_t i = 0; i < text.size(); ++i)
-	{
-		bytes[i] = static_cast<std::byte>(text[i]);
-	}
-
-	return bytes;
-}
-
 std::string hex_of(const std::array<std::byte, 20>& hash)
 {
-	static constexpr char kHex[] = "0123456789abcdef";
 	std::string out;
 	out.reserve(40);
 
 	for (const std::byte b : hash)
 	{
-		const unsigned int v = static_cast<unsigned int>(b);
-		out.push_back(kHex[(v >> 4) & 0xF]);
-		out.push_back(kHex[v & 0xF]);
+		out += std::format("{:02x}", static_cast<unsigned int>(b));
 	}
 
 	return out;
@@ -118,7 +104,7 @@ TorrentInfo build_synthetic_torrent(const std::vector<std::byte>& content)
 	torrent += bencode_string("info") + info;
 	torrent += "e";
 
-	return parse_torrent(string_to_bytes(torrent));
+	return parse_torrent(bencode_detail::string_to_bytes(torrent));
 }
 
 struct ReceivedPiece

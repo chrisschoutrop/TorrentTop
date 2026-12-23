@@ -43,6 +43,31 @@ class test_TrackerClient
 			BOOST_REQUIRE(TrackerClient::percent_encode(input, sizeof(input)) == "%00%2F%3F%26%3DaZ7%FF");
 		}
 
+		static void test_percent_encode_all_256_values()
+		{
+			// Characterisation: every byte value 0x00-0xFF. Unreserved bytes
+			// (A-Z a-z 0-9 - _ . ~) pass through; all others become uppercase
+			// %XX. This pins the Boost.URL encode() behaviour byte-by-byte.
+			static constexpr char kHex[] = "0123456789ABCDEF";
+
+			for (int value = 0; value < 256; ++value)
+			{
+				const uint8_t byte = static_cast<uint8_t>(value);
+				const std::string encoded = TrackerClient::percent_encode(&byte, 1);
+				const bool unreserved = (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') ||
+				                        (byte >= '0' && byte <= '9') || byte == '-' || byte == '_' || byte == '.' || byte == '~';
+
+				if (unreserved)
+				{
+					BOOST_CHECK_EQUAL(encoded, std::string(1, static_cast<char>(byte)));
+				}
+				else
+				{
+					BOOST_CHECK_EQUAL(encoded, std::string("%") + kHex[byte >> 4] + kHex[byte & 0x0F]);
+				}
+			}
+		}
+
 		static void test_build_announce_url()
 		{
 			/*
@@ -143,6 +168,27 @@ class test_TrackerClient
 			BOOST_REQUIRE(resp.peers[0].port == 6881); // host byte order, not big-endian
 			BOOST_REQUIRE(resp.peers[1].ip == "10.0.0.255");
 			BOOST_REQUIRE(resp.peers[1].port == 443);
+		}
+
+		static void test_parse_response_compact_ipv4_formatting()
+		{
+			// Compact IPv4 peers are formatted via address_v4::to_string()
+			// (same path as peers6), not manual std::to_string concatenation.
+			// 0A 00 00 01 1A E1 -> 10.0.0.1:6881; C0 A8 01 01 1A E1 -> 192.168.1.1:6881.
+			std::string body = "d8:intervali3600e5:peers12:";
+			const char peers_bytes[] = {'\x0A', '\x00', '\x00', '\x01', static_cast<char>(0x1A), static_cast<char>(0xE1),
+			                            static_cast<char>(0xC0), static_cast<char>(0xA8), '\x01', '\x01', static_cast<char>(0x1A), static_cast<char>(0xE1)
+			                           };
+			body.append(peers_bytes, sizeof(peers_bytes));
+			body += "e";
+
+			const AnnounceResponse resp = TrackerClient::parse_response(body);
+
+			BOOST_REQUIRE(resp.peers.size() == 2);
+			BOOST_REQUIRE(resp.peers[0].ip == "10.0.0.1");
+			BOOST_REQUIRE(resp.peers[0].port == 6881);
+			BOOST_REQUIRE(resp.peers[1].ip == "192.168.1.1");
+			BOOST_REQUIRE(resp.peers[1].port == 6881);
 		}
 
 		static void test_parse_response_failure_reason()
@@ -1419,9 +1465,19 @@ BOOST_AUTO_TEST_CASE(test_percent_encode_unreserved_punctuation)
 	test_TrackerClient::test_percent_encode_unreserved_punctuation();
 }
 
+BOOST_AUTO_TEST_CASE(test_percent_encode_all_256_values)
+{
+	test_TrackerClient::test_percent_encode_all_256_values();
+}
+
 BOOST_AUTO_TEST_CASE(test_build_announce_url)
 {
 	test_TrackerClient::test_build_announce_url();
+}
+
+BOOST_AUTO_TEST_CASE(test_parse_response_compact_ipv4_formatting)
+{
+	test_TrackerClient::test_parse_response_compact_ipv4_formatting();
 }
 
 BOOST_AUTO_TEST_CASE(test_parse_response_valid)

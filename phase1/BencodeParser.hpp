@@ -4,6 +4,7 @@
 #include <iostream>
 #include <vector>
 #include <string>
+#include <string_view>
 #include <cstdint>
 #include <charconv>
 #include <map>
@@ -15,6 +16,53 @@
 #include <algorithm>
 #include <stdexcept>
 
+
+namespace bencode_detail
+{
+// Shared byte/string helpers (single definition; previously duplicated in
+// TorrentInfo.hpp, TrackerClient.hpp, PeerProtocol.hpp, exp_peer.cpp and
+// exp_download.cpp). bytes_to_string/string_to_bytes use size, not
+// c-string termination, so embedded NUL bytes survive; make_key takes a
+// C string and stops at the first NUL.
+inline std::string bytes_to_string(std::span<const std::byte> b)
+{
+	std::string s;
+	s.resize(b.size());
+
+	for (size_t i = 0; i < b.size(); ++i)
+	{
+		s[i] = static_cast<char>(b[i]);
+	}
+
+	return s;
+}
+
+inline std::vector<std::byte> string_to_bytes(std::string_view text)
+{
+	std::vector<std::byte> bytes;
+	bytes.resize(text.size());
+
+	for (size_t i = 0; i < text.size(); ++i)
+	{
+		bytes[i] = static_cast<std::byte>(text[i]);
+	}
+
+	return bytes;
+}
+
+inline std::vector<std::byte> make_key(const char* text)
+{
+	std::vector<std::byte> key;
+
+	while (*text != '\0')
+	{
+		key.push_back(static_cast<std::byte>(*text));
+		++text;
+	}
+
+	return key;
+}
+}
 
 // Modern idea using std::variant
 // We can then access with std::holds_alternative, std::get, std::get_if

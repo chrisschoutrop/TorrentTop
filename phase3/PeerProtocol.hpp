@@ -1,6 +1,10 @@
 #ifndef PEER_PROTOCOL_HPP
 #define PEER_PROTOCOL_HPP
 
+#include "../phase1/BencodeParser.hpp"
+
+#include <boost/endian/arithmetic.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -18,31 +22,52 @@
 
 namespace peer_protocol_detail
 {
+// Big-endian 32/16-bit conversion via Boost.Endian. The byte span is copied
+// into the endian type's own storage (never reinterpret_cast into it), and
+// append_* copies the type's bytes out one by one. Callers keep all length
+// and range validation around these helpers.
 inline uint32_t read_be32(std::span<const std::byte> b)
 {
-	return (static_cast<uint32_t>(b[0]) << 24) | (static_cast<uint32_t>(b[1]) << 16) |
-	       (static_cast<uint32_t>(b[2]) << 8) | static_cast<uint32_t>(b[3]);
+	boost::endian::big_uint32_t value;
+
+	for (size_t i = 0; i < 4; ++i)
+	{
+		value.data()[i] = static_cast<unsigned char>(b[i]);
+	}
+
+	return static_cast<uint32_t>(value.value());
 }
 
 inline void append_be32(std::vector<std::byte>& out, uint32_t value)
 {
-	out.push_back(static_cast<std::byte>((value >> 24) & 0xFF));
-	out.push_back(static_cast<std::byte>((value >> 16) & 0xFF));
-	out.push_back(static_cast<std::byte>((value >> 8) & 0xFF));
-	out.push_back(static_cast<std::byte>(value & 0xFF));
+	const boost::endian::big_uint32_t encoded(value);
+
+	for (size_t i = 0; i < 4; ++i)
+	{
+		out.push_back(static_cast<std::byte>(encoded.data()[i]));
+	}
 }
 
-inline std::string bytes_to_string(std::span<const std::byte> b)
+inline uint16_t read_be16(std::span<const std::byte> b)
 {
-	std::string s;
-	s.resize(b.size());
+	boost::endian::big_uint16_t value;
 
-	for (size_t i = 0; i < b.size(); ++i)
+	for (size_t i = 0; i < 2; ++i)
 	{
-		s[i] = static_cast<char>(b[i]);
+		value.data()[i] = static_cast<unsigned char>(b[i]);
 	}
 
-	return s;
+	return static_cast<uint16_t>(value.value());
+}
+
+inline void append_be16(std::vector<std::byte>& out, uint16_t value)
+{
+	const boost::endian::big_uint16_t encoded(value);
+
+	for (size_t i = 0; i < 2; ++i)
+	{
+		out.push_back(static_cast<std::byte>(encoded.data()[i]));
+	}
 }
 }
 
@@ -148,7 +173,7 @@ inline RemoteHandshake parse_handshake(std::span<const std::byte> data, const st
 	}
 
 	const size_t peer_offset = info_offset + static_cast<size_t>(20); // 48
-	out.peer_id = peer_protocol_detail::bytes_to_string(data.subspan(peer_offset, static_cast<size_t>(20)));
+	out.peer_id = bencode_detail::bytes_to_string(data.subspan(peer_offset, static_cast<size_t>(20)));
 	return out;
 }
 

@@ -740,3 +740,266 @@ After making the changes:
 <prompt>
 Thoroughly review everything in this project, write your findings to 202612212110_review.md in a way that an AI agent could execute it as a plan.
 </prompt>
+
+<prompt>
+# Task: Replace hand-rolled STL/Boost equivalents (endian, URL, CIDR, small primitives)
+
+## Role and context
+
+You are implementing a behaviour-preserving refactor in the TorrentTop
+project (C++23, header-only, Boost.Asio/Beast/Hash2/Test, CMake >= 3.28).
+Work in the workspace root. Do not change wire formats, public APIs,
+signatures, exception types, return values, or any `#<6hex>` error code.
+Do not push. Commit only at the end, if at all, and report the diff.
+
+Verified baseline (re-verify, do not assume): g++ 15.2.0, CMake 4.2.3,
+Boost 1.90. Build: `cmake -S . -B build && cmake --build build -j`.
+Tests: `ctest --test-dir build` (11 test_* targets, run from phase dirs).
+Full gate: `bash check.sh` (astyle allman/tabs, cppcheck, hex-code
+uniqueness via check_hex_codes.py, forbidden C functions, CMake build,
+all binaries; exp_announce is skipped unless TORRENTTOP_LIVE_NETWORK=1).
+Warnings are -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror.
+Boost headers come via Boost::headers; only Boost::unit_test_framework
+is linked, and only into test_* targets. The fuzzer target
+(fuzz_bencode_parser, -DFUZZER=1) must never link Boost.Test.
+
+## Hard constraints (all workstreams)
+
+1. Characterise before changing: run the baseline gate first, record
+   results, and add/keep tests that pin current behaviour before editing
+   the code under test.
+2. Probe before assuming an API exists. Write throwaway probe programs
+   under /tmp (never committed) and record the outcome in your final
+   report. If a probe fails, follow the stated fallback for that
+   workstream; do not install system packages and do not invent an API.
+3. Preserve every `#<6hex>` code. New validation that needs a code must
+   use a fresh, unique 6-hex code and pass `python3 check_hex_codes.py`.
+   Never embed attacker-controlled text in an exception verbatim; use
+   sanitize_for_logging() where the existing code does.
+4. Header-only: no new .cpp files, no target renames, no CMake changes
+   except the minimal Boost.URL component change allowed in Workstream 2.
+5. Format touched files with the exact astyle settings from check.sh
+   (allman, tabs) and keep cppcheck clean. No raw new/delete.
+6. Out of scope, do not touch: BitField/dynamic_bitset, BencodeParser
+   parsing logic, SHA-1 (boost::hash2), sanitize_for_logging logic,
+   DepthGuard, announce_all thread pool, FileWriter resize_file,
+   collect_local_ips() getifaddrs/inet_ntop, poll() vs steady_timer
+   unification in PeerConnection.
+
+## Step 0 - Baseline and probes
+
+- `cmake -S . -B build && cmake --build build -j && ctest --test-dir build`
+  and `bash check.sh`. Record pass/fail. If exp_boost_asio fails only
+  because there is no live network, note it separately and do not mask it.
+- Probe, in /tmp, and record results:
+  a. `<bit>`: std::from_bytes / std::to_bytes with std::byte buffers.
+  b. `<boost/endian/arithmetic.hpp>`: boost::endian::big_uint32_t /
+     big_uint16_t.
+  c. `<boost/url.hpp>`: boost::urls::url_view, parse_uri_reference,
+     encode / pct_encode_set (check unreserved set and hex case).
+  d. `<boost/ip/address.hpp>` / `<boost/asio/ip/address.hpp>`:
+     address_v4::is_private(), boost::ip::address_range.
+  e. `<boost/algorithm/string.hpp>`: boost::algorithm::to_lower.
+  f. `<format>`: std::format("{:02x}", ...) and "{:02X}".
+
+## Workstream 1 - Big-endian 32/16-bit conversion
+
+Goal: eliminate hand-rolled shift/mask endian code; centralise it.
+
+Locations (re-verify with grep for `<< 24`, `<< 8`, `0x80 >>`):
+- phase3/PeerProtocol.hpp: read_be32() and append_be32()
+  (peer_protocol_detail). Used by decode_message, parse_piece_payload,
+  PeerConnection::receive_message/send_have/send_request/send_piece/
+  send_cancel, phase3/mock_peer.hpp.
+- phase2/TrackerClient.hpp: compact IPv4 port decode
+  `(raw[i+4] << 8) | raw[i+5]` and compact IPv6 port decode
+  `(raw[i+16] << 8) | raw[i+17]` in parse_response().
+
+Decision tree:
+- If <bit> probe passes: implement read_be32/append_be32 via
+  std::from_bytes / std::to_bytes (std::endian::big). Add
+  read_be16() / append_be16() in the same namespace with the same
+  style, and use them for both TrackerClient port decodes.
+- Else if Boost.Endian probe passes: implement the same four helpers
+  via boost::endian::big_uint32_t / big_uint16_t (memcpy-free
+  construction from the byte span; do not reinterpret_cast a
+  std::byte* into a big_uint32_t).
+- Else: keep the helpers but centralise them (single definition, no
+  inline port shifts left in TrackerClient) and report the probe failure.
+
+Rules:
+- Keep read_be32/append_be32 names and signatures; mock_peer.hpp and
+  tests depend on them. PeerProtocol.hpp includes only the standard
+  library, so TrackerClient.hpp may include it for read_be16 without a
+  cycle - verify no cycle before doing so; otherwise define read_be16
+  locally in TrackerClient's anonymous namespace using the same
+  mechanism.
+- Preserve all length/range validation around the conversion
+  (kMaxMessageLength, payload size checks, port == 0 rejection).
+- Tests: add round-trip and boundary tests in
+  phase3/test_PeerProtocol.cpp (0, 1, 0x80000000, 0xFFFFFFFF, and
+  append->read round-trips for 32- and 16-bit values). Existing
+  test_TrackerClient compact-peer tests must pass unchanged.
+
+## Workstream 2 - URL parsing and percent-encoding (keep security validation)
+
+Goal: replace hand-rolled URL splitting and percent-encoding with
+Boost.URL where it is safe, without weakening any existing validation.
+
+Locations:
+- phase2/HttpTransport.hpp: parse_http_url(), UrlParts, make_request(),
+  is_safe_host(), is_safe_port(), is_safe_request_component(), to_lower().
+- phase2/TrackerClient.hpp: percent_encode(), build_announce_url().
+
+Decision tree:
+- If <boost/url.hpp> probe passes: rewrite parse_http_url() internals
+  on boost::urls::url_view / parse_uri_reference, keeping the UrlParts
+  struct and the parse_http_url() signature. Boost.URL is header-only
+  in Boost 1.90; if the probe shows a compiled library is required,
+  add `url` to find_package(Boost COMPONENTS ...) and link Boost::url
+  only where needed, keeping the Boost::headers fallback intact.
+- If Boost.URL is unavailable: do not install it. Keep parse_http_url()
+  but refactor it to use std::from_chars for the port (see Workstream 4)
+  and report the probe failure. Do not hand-roll a new URL parser.
+- percent_encode(): first add a characterisation test covering all 256
+  byte values. Use boost::urls::encode only if the probe proves it
+  keeps exactly the RFC 3986 unreserved set (A-Z a-z 0-9 - _ . ~),
+  emits uppercase %XX, and encodes byte-by-byte. If it differs in any
+  way, keep the manual loop but emit hex via std::format (Workstream 4)
+  and report why Boost.URL was not used.
+
+Security validation - MUST be preserved or strengthened, never delegated
+to Boost.URL alone. After parsing, re-apply all of these and test each:
+- Scheme: only `http://` (case-insensitive). Reject https, other
+  schemes, and a missing `://`. Preserve code #89b33e.
+- Host: non-empty (empty host must never reach getaddrinfo, which would
+  resolve to localhost); only bytes 0x21-0x7E (no control, DEL, space,
+  or non-ASCII); bracketed IPv6 only, brackets stripped for the
+  resolver, malformed brackets rejected (#3e78d5, #3c2f78). Reject
+  userinfo (`@` in the authority) and fragments (`#`) explicitly - the
+  current code does not, and Boost.URL will parse them, so add this
+  check with fresh unique hex codes.
+- Port: digits only, 1-5 digits, value 1-65535. Reject service names,
+  empty, 0, and >65535. Do not trust Boost.URL's port() alone.
+- Path/query: default `/` when absent; always starts with `/`; reject
+  control/DEL/space/non-ASCII bytes (is_safe_request_component) before
+  splicing into the wire request. HttpTransport must not decode or
+  re-encode the path - preserve it verbatim apart from the leading `/`.
+- Host header: bracket IPv6 literals, include the port unless it is 80.
+  Keep the Beast serializer path in make_request() (no
+  Content-Length: 0, exactly the existing five headers).
+- build_announce_url(): preserve parameter order
+  info_hash, peer_id, port, uploaded, downloaded, left, compact=1,
+  then event; preserve `?` vs `&` separator when announce_url already
+  contains `?`; preserve std::to_string for integers; info_hash and
+  peer_id are raw 20 bytes percent-encoded byte-by-byte (not hex).
+
+Tests: add cases in phase2/test_HttpTransport.cpp for http/https,
+missing scheme, empty host, bracketed IPv6 with and without port,
+malformed IPv6, ports 0/65535/65536/99999/abc/empty, userinfo,
+fragment, missing leading slash, control character in path. Add cases
+in phase2/test_TrackerClient.cpp for percent_encode over all 256
+values, unreserved punctuation, and build_announce_url order/separator/
+event. Existing tests must pass unchanged.
+
+## Workstream 3 - Private/loopback CIDR checks + compact-IPv4 inconsistency
+
+Goal: remove hand-rolled CIDR mask tables where a library predicate or
+range type expresses the same ranges, and make compact IPv4 peers use
+the same address_v4::to_string() path as peers6 already uses.
+
+Locations:
+- phase3/PeerConnection.hpp: is_private_or_loopback(),
+  is_private_v4(), normalize_address(), is_self_connect(), connect().
+- phase2/TrackerClient.hpp: normalize_peer_ip(), compact IPv4 peer
+  formatting in parse_response() (manual std::to_string(a)+"."+...),
+  peers6 formatting (already boost::asio::ip::make_address_v6().to_string()).
+
+Decision tree:
+- If address_v4::is_private() exists: use it only after verifying it
+  covers the same set as the current tests expect (127/8, 0/8, 10/8,
+  172.16/12, 192.168/16, 169.254/16, 100.64/10, 224/4, 240/4). If it
+  covers only RFC 1918, combine it with explicit checks for the
+  remaining ranges - do not silently drop 0/8, 169.254/16, 100.64/10,
+  224/4, or 240/4.
+- Else if boost::ip::address_range exists: express each CIDR as a
+  static constexpr address_range<address_v4> / address_range<address_v6>
+  table and use contains(). This is the preferred fallback; it removes
+  all mask arithmetic while preserving exact semantics.
+- Else: keep the mask checks but centralise them in one table-driven
+  helper and report the probe failure.
+
+Rules:
+- Preserve semantics exactly: unparseable/hostname input -> true
+  (private); v4-mapped IPv6 unwrapped before checking
+  (::ffff:127.0.0.1 private, ::ffff:8.8.8.8 public); IPv6
+  is_loopback/is_unspecified/is_multicast kept; fc00::/7 and fe80::/10
+  kept (via range table or is_private() if verified).
+- Preserve connect() validation order: parse with make_address first,
+  then private check, then self-connect check, before opening a socket.
+- Compact IPv4 fix: build the address from address_v4::bytes_type
+  (std::copy_n from the 4 raw bytes) and call to_string(), mirroring
+  the peers6 code. Decode the port with read_be16 from Workstream 1.
+  Preserve port == 0 rejection and kMaxPeersPerResponse.
+- normalize_peer_ip() v4-mapped extraction: replace the manual
+  v6_bytes[12+i] loop with std::copy_n / std::ranges::copy, or with
+  make_address_v4(v4_mapped, v6) as PeerConnection already does.
+  Verify equivalence with tests.
+- Do not touch collect_local_ips().
+
+Tests: phase3/test_PeerConnection.cpp range and boundary tests
+(172.15/172.32, 100.63/100.128, 169.253, ::ffff:8.8.8.8, 2001:db8::1)
+must pass unchanged. Add compact-IPv4 formatting tests in
+phase2/test_TrackerClient.cpp (e.g. 192.168.1.1, 10.0.0.1) and a
+v4-mapped normalisation test if not already present.
+
+## Workstream 4 - Small primitives
+
+Goal: replace duplicated hand-rolled helpers with std/Boost equivalents
+or a single shared definition. Do this last, after Workstreams 1-3.
+
+- phase3/exp_peer.cpp hex_of(): use std::format("{:02x}", ...) per
+  byte (lowercase, zero-padded, 40 chars for a 20-byte hash). Verify
+  exp_peer output is unchanged.
+- Hex tables duplicated in phase2/Logging.hpp (sanitize_for_logging),
+  phase2/TrackerClient.hpp (percent_encode), phase3/exp_peer.cpp:
+  eliminate them via std::format - "{:02X}" for sanitize_for_logging
+  (\xNN, uppercase) and percent_encode (%XX, uppercase). Preserve
+  sanitize_for_logging exactly: \r -> \\r, \n -> \\n, other bytes
+  < 0x20 or == 0x7F -> \xNN, printable bytes unchanged.
+- phase2/HttpTransport.hpp is_safe_port(): replace the manual digit
+  loop with std::from_chars (as in BencodeParser::parse_raw_integer).
+  Preserve: empty -> false, >5 digits -> false, digits only, value
+  1-65535, leading zeros accepted ("080" -> 80). Test via the public
+  parse_http_url / make_request API.
+- phase2/HttpTransport.hpp to_lower(): use boost::algorithm::to_lower
+  if the probe passes; otherwise keep the std::tolower loop with the
+  unsigned-char cast. It is only used for ASCII scheme and header
+  names - do not introduce locale-dependent behaviour.
+- Deduplicate byte/string helpers into one shared definition in
+  phase1/BencodeParser.hpp (e.g. bencode_detail::bytes_to_string over
+  std::span<const std::byte> and string_to_bytes over std::string_view,
+  plus make_key): replace the copies in phase3/TorrentInfo.hpp
+  (bytes_to_string, make_key), phase2/TrackerClient.hpp (to_bytes,
+  make_key), phase3/PeerProtocol.hpp (bytes_to_string), and the
+  string_to_bytes copies in phase3/exp_peer.cpp and
+  phase4/exp_download.cpp. Preserve NUL handling (use size, not
+  c-string termination, except make_key which takes a C string).
+- phase1/exp_read_torrent.cpp readFileData(): replace seekg/tellg/read
+  with std::istreambuf_iterator, checking the stream state. Experiment
+  only; preserve binary mode and return type.
+- Optional, only if time permits: phase2/exp_boost_asio.cpp
+  parse_content_length() std::stoul -> std::from_chars (skip leading
+  whitespace first; from_chars does not). Do not change behaviour.
+
+## Verification and final report
+
+Per workstream: build, run the affected test_* binaries from their
+phase dirs, and run `ctest --test-dir build -R <target>`.
+At the end: `bash check.sh` end-to-end. Report:
+- probe results for Step 0 and which decision-tree branch was taken
+  in each workstream;
+- files changed and tests added;
+- full gate result (note any live-network-only failure separately);
+- any behaviour intentionally left unchanged and why.
+</prompt>

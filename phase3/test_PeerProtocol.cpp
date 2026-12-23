@@ -269,6 +269,66 @@ class test_PeerProtocol
 			expect_throw_code([&] { bf3.set_bit(3); }, "4e5f6a");
 		}
 
+		static void test_endian_helpers()
+		{
+			// read_be32: boundary values, big-endian byte order.
+			const std::vector<std::byte> zero{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0}};
+			BOOST_CHECK_EQUAL(peer_protocol_detail::read_be32(zero), 0u);
+			const std::vector<std::byte> one{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{1}};
+			BOOST_CHECK_EQUAL(peer_protocol_detail::read_be32(one), 1u);
+			const std::vector<std::byte> high_bit{std::byte{0x80}, std::byte{0}, std::byte{0}, std::byte{0}};
+			BOOST_CHECK_EQUAL(peer_protocol_detail::read_be32(high_bit), 0x80000000u);
+			const std::vector<std::byte> all_ff{std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF}, std::byte{0xFF}};
+			BOOST_CHECK_EQUAL(peer_protocol_detail::read_be32(all_ff), 0xFFFFFFFFu);
+			const std::vector<std::byte> mixed{std::byte{0x12}, std::byte{0x34}, std::byte{0x56}, std::byte{0x78}};
+			BOOST_CHECK_EQUAL(peer_protocol_detail::read_be32(mixed), 0x12345678u);
+
+			// append_be32: exact wire bytes, then append->read round-trips.
+			std::vector<std::byte> out;
+			peer_protocol_detail::append_be32(out, 0x12345678u);
+			BOOST_REQUIRE_EQUAL(out.size(), static_cast<size_t>(4));
+			BOOST_CHECK_EQUAL(static_cast<unsigned int>(out[0]), 0x12u);
+			BOOST_CHECK_EQUAL(static_cast<unsigned int>(out[1]), 0x34u);
+			BOOST_CHECK_EQUAL(static_cast<unsigned int>(out[2]), 0x56u);
+			BOOST_CHECK_EQUAL(static_cast<unsigned int>(out[3]), 0x78u);
+
+			for (const uint32_t value :
+			        {
+			            0u, 1u, 0x80000000u, 0xFFFFFFFFu, 0x01020304u
+			        })
+			{
+				std::vector<std::byte> buf;
+				peer_protocol_detail::append_be32(buf, value);
+				BOOST_CHECK_EQUAL(peer_protocol_detail::read_be32(buf), value);
+			}
+
+			// read_be16 / append_be16: boundary values and round-trips.
+			const std::vector<std::byte> be16_zero{std::byte{0}, std::byte{0}};
+			BOOST_CHECK_EQUAL(peer_protocol_detail::read_be16(be16_zero), static_cast<uint16_t>(0));
+			const std::vector<std::byte> be16_one{std::byte{0}, std::byte{1}};
+			BOOST_CHECK_EQUAL(peer_protocol_detail::read_be16(be16_one), static_cast<uint16_t>(1));
+			const std::vector<std::byte> be16_high{std::byte{0x80}, std::byte{0}};
+			BOOST_CHECK_EQUAL(peer_protocol_detail::read_be16(be16_high), static_cast<uint16_t>(0x8000));
+			const std::vector<std::byte> be16_max{std::byte{0xFF}, std::byte{0xFF}};
+			BOOST_CHECK_EQUAL(peer_protocol_detail::read_be16(be16_max), static_cast<uint16_t>(0xFFFF));
+
+			std::vector<std::byte> be16_out;
+			peer_protocol_detail::append_be16(be16_out, static_cast<uint16_t>(0xABCD));
+			BOOST_REQUIRE_EQUAL(be16_out.size(), static_cast<size_t>(2));
+			BOOST_CHECK_EQUAL(static_cast<unsigned int>(be16_out[0]), 0xABu);
+			BOOST_CHECK_EQUAL(static_cast<unsigned int>(be16_out[1]), 0xCDu);
+
+			for (const uint16_t value :
+			        {
+			            static_cast<uint16_t>(0), static_cast<uint16_t>(1), static_cast<uint16_t>(0x8000), static_cast<uint16_t>(0xFFFF), static_cast<uint16_t>(6881)
+			        })
+			{
+				std::vector<std::byte> buf;
+				peer_protocol_detail::append_be16(buf, value);
+				BOOST_CHECK_EQUAL(peer_protocol_detail::read_be16(buf), value);
+			}
+		}
+
 		static void test_bitfield_round_trip()
 		{
 			BitField original(static_cast<size_t>(17)); // spans 3 bytes, last byte mostly spare
@@ -318,6 +378,11 @@ BOOST_AUTO_TEST_CASE(test_parse_piece_payload)
 BOOST_AUTO_TEST_CASE(test_bitfield_msb_ordering)
 {
 	test_PeerProtocol::test_bitfield_msb_ordering();
+}
+
+BOOST_AUTO_TEST_CASE(test_endian_helpers)
+{
+	test_PeerProtocol::test_endian_helpers();
 }
 
 BOOST_AUTO_TEST_CASE(test_bitfield_round_trip)

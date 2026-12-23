@@ -111,32 +111,6 @@ inline std::array<std::byte, 20> compute_info_hash(std::span<const std::byte> in
 
 namespace torrent_info_detail
 {
-inline Bytes make_key(const char* text)
-{
-	Bytes key;
-
-	while (*text != '\0')
-	{
-		key.push_back(static_cast<std::byte>(*text));
-		++text;
-	}
-
-	return key;
-}
-
-inline std::string bytes_to_string(const Bytes& bytes)
-{
-	std::string str;
-	str.resize(bytes.size());
-
-	for (size_t i = 0; i < bytes.size(); ++i)
-	{
-		str[i] = static_cast<char>(bytes[i]);
-	}
-
-	return str;
-}
-
 // Torrent-supplied names/paths are untrusted: reject empty components, "." and
 // "..", and any component containing '/', '\\', or a NUL byte. The caller
 // supplies the error code so each call site keeps a unique #<6-hex>.
@@ -165,7 +139,7 @@ inline TorrentInfo parse_torrent(const std::vector<std::byte>& torrent_bytes)
 
 	const Dict& top = root.get_dict();
 
-	auto info_it = top.find(torrent_info_detail::make_key("info"));
+	auto info_it = top.find(bencode_detail::make_key("info"));
 
 	if (info_it == top.end())
 	{
@@ -186,7 +160,7 @@ inline TorrentInfo parse_torrent(const std::vector<std::byte>& torrent_bytes)
 
 	const Dict& info = info_value.get_dict();
 
-	auto pl_it = info.find(torrent_info_detail::make_key("piece length"));
+	auto pl_it = info.find(bencode_detail::make_key("piece length"));
 
 	if (pl_it == info.end())
 	{
@@ -202,7 +176,7 @@ inline TorrentInfo parse_torrent(const std::vector<std::byte>& torrent_bytes)
 
 	result.piece_length = static_cast<uint64_t>(*piece_length_value);
 
-	auto pieces_it = info.find(torrent_info_detail::make_key("pieces"));
+	auto pieces_it = info.find(bencode_detail::make_key("pieces"));
 
 	if (pieces_it == info.end())
 	{
@@ -225,7 +199,7 @@ inline TorrentInfo parse_torrent(const std::vector<std::byte>& torrent_bytes)
 
 	result.pieces = *pieces_bytes;
 
-	auto name_it = info.find(torrent_info_detail::make_key("name"));
+	auto name_it = info.find(bencode_detail::make_key("name"));
 
 	if (name_it != info.end())
 	{
@@ -236,14 +210,14 @@ inline TorrentInfo parse_torrent(const std::vector<std::byte>& torrent_bytes)
 			throw std::invalid_argument("#c7e8f9: \"name\" is not a byte string");
 		}
 
-		result.name = torrent_info_detail::bytes_to_string(*name_bytes);
+		result.name = bencode_detail::bytes_to_string(*name_bytes);
 		torrent_info_detail::validate_path_component(result.name, "#1ddf74");
 	}
 
 	uint64_t total_size = 0;
 
-	auto length_it = info.find(torrent_info_detail::make_key("length"));
-	auto files_it = info.find(torrent_info_detail::make_key("files"));
+	auto length_it = info.find(bencode_detail::make_key("length"));
+	auto files_it = info.find(bencode_detail::make_key("files"));
 
 	if (length_it != info.end() && files_it != info.end())
 	{
@@ -298,7 +272,7 @@ inline TorrentInfo parse_torrent(const std::vector<std::byte>& torrent_bytes)
 				throw std::invalid_argument("#ab1c2d: \"files\" entry is not a dict");
 			}
 
-			auto fl_it = file_dict->find(torrent_info_detail::make_key("length"));
+			auto fl_it = file_dict->find(bencode_detail::make_key("length"));
 			const Integer* entry_length = (fl_it == file_dict->end()) ? nullptr : fl_it->second.as_int();
 
 			if (entry_length == nullptr || *entry_length < 0)
@@ -306,7 +280,7 @@ inline TorrentInfo parse_torrent(const std::vector<std::byte>& torrent_bytes)
 				throw std::invalid_argument("#ce3f4a: \"files\" entry has missing or negative \"length\"");
 			}
 
-			auto fp_it = file_dict->find(torrent_info_detail::make_key("path"));
+			auto fp_it = file_dict->find(bencode_detail::make_key("path"));
 			const List* path_list = (fp_it == file_dict->end()) ? nullptr : fp_it->second.as_list();
 
 			if (path_list == nullptr)
@@ -331,7 +305,7 @@ inline TorrentInfo parse_torrent(const std::vector<std::byte>& torrent_bytes)
 					throw std::invalid_argument("#48bf95: \"files\" entry \"path\" component is not a byte string");
 				}
 
-				std::string component = torrent_info_detail::bytes_to_string(*component_bytes);
+				std::string component = bencode_detail::bytes_to_string(*component_bytes);
 				torrent_info_detail::validate_path_component(component, "#b9b5ad");
 				entry.path.push_back(std::move(component));
 			}

@@ -51,22 +51,28 @@ boost::hash2::digest<20> compute_info_hash_v1(const std::vector<std::byte>& torr
 
 std::vector<std::byte> readFileData(const std::string& name)
 {
-	//https://www.coniferproductions.com/posts/2022/10/25/reading-binary-files-cpp/
-
 	std::ifstream inputFile(name, std::ios_base::binary);
 
-	// Determine the length of the file by seeking
-	// to the end of the file, reading the value of the
-	// position indicator, and then seeking back to the beginning.
-	inputFile.seekg(0, std::ios_base::end);
-	auto length = inputFile.tellg();
-	inputFile.seekg(0, std::ios_base::beg);
+	if (!inputFile)
+	{
+		throw std::runtime_error("#15681a: cannot open file: " + name);
+	}
 
-	// Make a buffer of the exact size of the file and read the data into it.
-	std::vector<std::byte> buffer(length);
-	inputFile.read(reinterpret_cast<char*>(buffer.data()), length);
+	// Read the whole file via istreambuf iterators (no seek/tellg sizing).
+	std::vector<char> chars{std::istreambuf_iterator<char>(inputFile), std::istreambuf_iterator<char>()};
 
-	inputFile.close();
+	if (inputFile.bad())
+	{
+		throw std::runtime_error("#b2dbfe: failed reading file: " + name);
+	}
+
+	std::vector<std::byte> buffer(chars.size());
+
+	std::transform(chars.begin(), chars.end(), buffer.begin(), [](char c)
+	{
+		return static_cast<std::byte>(c);
+	});
+
 	return buffer;
 }
 

@@ -10,9 +10,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <iostream>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -53,14 +55,25 @@ std::optional<std::size_t> parse_content_length(const std::string& head)
 		return std::nullopt;
 	}
 
-	try
-	{
-		return static_cast<std::size_t>(std::stoul(lowered.substr(pos + 15))); // stoul skips the space after ':'
-	}
-	catch (const std::exception&)
+	// std::from_chars does not skip leading whitespace (unlike std::stoul),
+	// so skip the space after ':' first.
+	const std::string_view value_view = std::string_view(lowered).substr(pos + 15);
+	const std::string_view digits = value_view.substr(value_view.find_first_not_of(" \t"));
+
+	if (digits.empty())
 	{
 		return std::nullopt;
 	}
+
+	std::size_t value = 0;
+	const std::from_chars_result result = std::from_chars(digits.data(), digits.data() + digits.size(), value);
+
+	if (result.ec != std::errc() || result.ptr != digits.data() + digits.size())
+	{
+		return std::nullopt;
+	}
+
+	return value;
 }
 
 // A tiny stateful session: one socket, one request, read until done.

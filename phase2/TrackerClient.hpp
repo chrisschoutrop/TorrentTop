@@ -28,9 +28,12 @@ Usage:
 #include "HttpTransport.hpp"
 #include "Logging.hpp"
 #include "../phase1/BencodeParser.hpp"
+#include "../phase3/PeerProtocol.hpp"
 
 #include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/address_v6.hpp>
+#include <boost/url/encode.hpp>
+#include <boost/url/rfc/unreserved_chars.hpp>
 
 #include <algorithm>
 #include <array>
@@ -118,37 +121,11 @@ struct MultiAnnounceResult
 
 namespace
 {
-// bencode dict keys are byte strings: build one from a C string for lookup.
-Bytes make_key(const char* key)
-{
-	Bytes k;
-
-	for (const char * p = key; *p != '\0'; ++p)
-	{
-		k.push_back(static_cast<std::byte>(static_cast<unsigned char>(*p)));
-	}
-
-	return k;
-}
-
 // Lookup of a dict entry by string key; nullptr if absent.
 const BencodeValue* dict_get(const Dict& d, const char* key)
 {
-	const auto it = d.find(make_key(key));
+	const auto it = d.find(bencode_detail::make_key(key));
 	return (it == d.end()) ? nullptr : &it->second;
-}
-
-// std::string -> vector<std::byte> for the bencode Parser.
-Bytes to_bytes(const std::string& s)
-{
-	Bytes out(s.size());
-
-	for (std::size_t i = 0; i < s.size(); ++i)
-	{
-		out[i] = static_cast<std::byte>(static_cast<unsigned char>(s[i]));
-	}
-
-	return out;
 }
 
 // H3 (SSRF hardening): validate a list-form peer "ip" as a real IP literal and normalize its textual form.
@@ -183,17 +160,8 @@ std::optional<std::string> normalize_peer_ip(const std::string& ip)
 
 	if (v6.is_v4_mapped())
 	{
-		// This Boost version has no to_v4()/to_v4_mapped(): extract the embedded IPv4 bytes manually.
-		const auto v6_bytes = v6.to_bytes();
-
-		boost::asio::ip::address_v4::bytes_type v4_bytes{}; // std::array<unsigned char, 4> (no push_back)
-
-		for (std::size_t i = 0; i < 4; ++i)
-		{
-			v4_bytes[i] = v6_bytes[12 + i]; // last 4 bytes of an IPv4-mapped address
-		}
-
-		return boost::asio::ip::address_v4(v4_bytes).to_string(); // "::ffff:a.b.c.d" -> "a.b.c.d"
+		// Unwrap the embedded IPv4 address (same helper PeerConnection uses).
+		return boost::asio::ip::make_address_v4(boost::asio::ip::v4_mapped, v6).to_string(); // "::ffff:a.b.c.d" -> "a.b.c.d"
 	}
 
 	return addr.to_string(); // canonical form: dotted-quad for IPv4, compressed for IPv6
@@ -212,27 +180,10 @@ class TrackerClient
 		*/
 		static std::string percent_encode(const uint8_t* data, std::size_t len)
 		{
-			static constexpr char kHex[] = "0123456789ABCDEF";
-			std::string out;
-			out.reserve(len * 3);
-
-			for (std::size_t i = 0; i < len; ++i)
-			{
-				const auto c = data[i];
-
-				if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~')
-				{
-					out += static_cast<char>(c);
-				}
-				else
-				{
-					out += '%';
-					out += kHex[c >> 4];
-					out += kHex[c & 0x0F];
-				}
-			}
-
-			return out;
+			// Header-only Boost.URL encode() with the RFC 3986 unreserved set:
+			// probe-verified to keep exactly A-Z a-z 0-9 - _ . ~, emit uppercase
+			// %XX, and encode byte-by-byte (including NUL and high bytes).
+			return boost::urls::encode(std::string(reinterpret_cast<const char*>(data), len), boost::urls::unreserved_chars);
 		}
 
 		/*
@@ -303,7 +254,7 @@ class TrackerClient
 		*/
 		static AnnounceResponse parse_response(const std::string& body)
 		{
-			const Bytes input = to_bytes(body);
+			const Bytes input = bencode_detail::string_to_bytes(body);
 			Parser parser(input);
 			BencodeValue value = parser.parse(); // rejects trailing bytes after the top-level value (#48a337)
 
@@ -373,18 +324,22 @@ class TrackerClient
 
 					for (std::size_t i = 0; i < raw.size(); i += 6)
 					{
-						const auto a = static_cast<unsigned int>(raw[i]);
-						const auto b = static_cast<unsigned int>(raw[i + 1]);
-						const auto c = static_cast<unsigned int>(raw[i + 2]);
-						const auto d = static_cast<unsigned int>(raw[i + 3]);
-						const uint16_t port = static_cast<uint16_t>((static_cast<unsigned int>(raw[i + 4]) << 8) | static_cast<unsigned int>(raw[i + 5]));
+						// Same address_v4::to_string() path as the peers6 code below.
+						boost::asio::ip::address_v4::bytes_type addr_bytes{};
+
+						for (std::size_t j = 0; j < 4; ++j)
+						{
+							addr_bytes[j] = static_cast<uint8_t>(raw[i + j]);
+						}
+
+						const uint16_t port = peer_protocol_detail::read_be16(std::span<const std::byte>(raw).subspan(i + 4, 2));
 
 						if (port == 0)
 						{
 							throw std::invalid_argument("#b2e7a9: malformed tracker response: peer has port 0, which is not connectable");
 						}
 
-						resp.peers.push_back(Peer{std::to_string(a) + "." + std::to_string(b) + "." + std::to_string(c) + "." + std::to_string(d), port});
+						resp.peers.push_back(Peer{boost::asio::ip::address_v4(addr_bytes).to_string(), port});
 					}
 				}
 				else if (pv->is_list())
@@ -487,7 +442,7 @@ class TrackerClient
 						addr[j] = static_cast<uint8_t>(raw[i + j]);
 					}
 
-					const uint16_t port = static_cast<uint16_t>((static_cast<unsigned int>(raw[i + 16]) << 8) | static_cast<unsigned int>(raw[i + 17]));
+					const uint16_t port = peer_protocol_detail::read_be16(std::span<const std::byte>(raw).subspan(i + 16, 2));
 
 					if (port == 0)
 					{
