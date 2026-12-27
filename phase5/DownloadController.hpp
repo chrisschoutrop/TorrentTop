@@ -1,0 +1,244 @@
+#ifndef DOWNLOAD_CONTROLLER_HPP
+#define DOWNLOAD_CONTROLLER_HPP
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "../phase2/TrackerClient.hpp"
+#include "../phase3/TorrentInfo.hpp"
+#include "../phase4/DownloadSession.hpp"
+#include "UiState.hpp"
+
+// Headless glue between the tracker/peer core (Phases 2-4) and the UI state
+// (UiStateStore). No FTXUI dependency. Owns a DownloadSession and a
+// TrackerClient by value; holds references to the UiStateStore and the
+// caller's stop flag. The controller must outlive the worker thread that
+// calls run_once().
+class DownloadController
+{
+	public:
+		DownloadController(const TorrentInfo& info, const std::filesystem::path& output_root, DownloadConfig config,
+		                   TrackerClient tracker, UiStateStore& store, std::atomic<bool>& stop_requested)
+			: m_info(info),
+			  m_tracker(std::move(tracker)),
+			  m_store(store),
+			  m_stop_requested(stop_requested)
+		{
+			// Install our own progress sink (capturing this and the store
+			// by pointer) and point the session at the caller's stop flag
+			// if the caller did not already set one.
+			config.on_progress = [this](const DownloadProgress & progress)
+			{
+				UiState state = m_store.snapshot();
+				state.pieces_verified = progress.pieces_verified;
+				state.piece_count = progress.piece_count;
+				state.bytes_verified = progress.bytes_verified;
+				state.total_size = progress.total_size;
+				m_store.update(state);
+			};
+
+			if (config.stop_requested == nullptr)
+			{
+				config.stop_requested = &m_stop_requested;
+			}
+
+			m_session = std::make_unique<DownloadSession>(info, output_root, config);
+
+			UiState initial;
+			initial.torrent_name = info.name;
+			initial.state = "idle";
+			initial.piece_count = info.piece_count();
+			initial.total_size = info.total_size;
+			m_store.update(initial);
+		}
+
+		// Announces to every tracker URL, then downloads from the returned
+		// peers. Updates the store at each transition and returns the final
+		// state. A call while another run_once() is in flight returns the
+		// current snapshot unchanged and starts no second announce/download.
+		UiState run_once()
+		{
+			bool expected = false;
+
+			if (!m_running.compare_exchange_strong(expected, true))
+			{
+				return m_store.snapshot();
+			}
+
+			// RAII: clear the running flag on every exit path.
+			struct RunningGuard
+			{
+				std::atomic<bool>& flag;
+				~RunningGuard()
+				{
+					flag.store(false);
+				}
+			} guard{m_running};
+
+			UiState state = m_store.snapshot();
+			state.torrent_name = m_info.name;
+			state.piece_count = m_info.piece_count();
+			state.total_size = m_info.total_size;
+			state.last_error.clear();
+
+			if (m_info.announce_urls.empty())
+			{
+				state.state = "error";
+				state.last_error = "torrent has no announce URLs";
+				m_store.update(state);
+				return state;
+			}
+
+			state.state = "announcing";
+			m_store.update(state);
+
+			MultiAnnounceResult result;
+
+			try
+			{
+				result = m_tracker.announce_all(m_info.announce_urls, make_announce_request());
+			}
+			catch (const std::exception& e)
+			{
+				state.state = "error";
+				state.last_error = e.what();
+				m_store.update(state);
+				return state;
+			}
+
+			// A failure reason is a tracker-level error, not an exception.
+			const auto failure_it = std::find_if(result.results.begin(), result.results.end(),
+			                                     [](const TrackerResult & tracker_result)
+			{
+				return tracker_result.response.has_value() && tracker_result.response->failure_reason.has_value();
+			});
+
+			if (failure_it != result.results.end())
+			{
+				state.state = "error";
+				state.last_error = *failure_it->response->failure_reason;
+				m_store.update(state);
+				return state;
+			}
+
+			if (result.peers.empty())
+			{
+				state.state = "error";
+				state.last_error = "tracker returned no peers";
+				m_store.update(state);
+				return state;
+			}
+
+			state.state = "downloading";
+			state.peer_count = result.peers.size();
+			m_store.update(state);
+
+			try
+			{
+				m_session->download_from_peers(result.peers);
+			}
+			catch (const std::exception& e)
+			{
+				if (m_stop_requested.load())
+				{
+					state = m_store.snapshot();
+					refresh_progress(state);
+					state.state = "stopped";
+					m_store.update(state);
+					return state;
+				}
+
+				state = m_store.snapshot();
+				refresh_progress(state);
+				state.state = "error";
+				state.last_error = e.what();
+				m_store.update(state);
+				return state;
+			}
+
+			state = m_store.snapshot();
+			refresh_progress(state);
+
+			if (m_session->is_complete())
+			{
+				state.state = "complete";
+				state.last_error.clear();
+			}
+			else
+			{
+				state.state = "error";
+				state.last_error = "download finished without completing";
+			}
+
+			m_store.update(state);
+			return state;
+		}
+
+	private:
+		// Syncs the progress fields of `state` from the session's `have`
+		// bitfield. Needed when download_from_peers() returns without
+		// calling download_from_peer() (pre-seeded complete output), so no
+		// on_progress emission ever fired.
+		void refresh_progress(UiState& state) const
+		{
+			state.pieces_verified = m_session->pieces_verified();
+			state.piece_count = m_info.piece_count();
+			state.total_size = m_info.total_size;
+			state.bytes_verified = 0;
+
+			const BitField& have = m_session->have_bitfield();
+
+			for (size_t i = 0; i < have.size(); ++i)
+			{
+				if (have.get_bit(i))
+				{
+					state.bytes_verified += m_info.piece_size(i);
+				}
+			}
+		}
+
+		// Fixed 20-byte peer id; no listening socket exists in Phase 5, so
+		// port = 0 and uploaded/downloaded are 0. "started" is sent on the
+		// first run; "stopped" is never sent (no socket to close).
+		AnnounceRequest make_announce_request() const
+		{
+			AnnounceRequest request;
+
+			for (size_t i = 0; i < request.info_hash.size(); ++i)
+			{
+				request.info_hash[i] = static_cast<uint8_t>(m_info.info_hash[i]);
+			}
+
+			const char peer_id_text[] = "TorrentTop-00000001";
+
+			for (size_t i = 0; i < request.peer_id.size(); ++i)
+			{
+				request.peer_id[i] = static_cast<uint8_t>(peer_id_text[i]);
+			}
+
+			request.port = 0;
+			request.uploaded = 0;
+			request.downloaded = 0;
+			request.left = m_info.total_size;
+			request.event = AnnounceEvent::Started;
+			return request;
+		}
+
+		TorrentInfo m_info;
+		TrackerClient m_tracker;
+		UiStateStore& m_store;
+		std::atomic<bool>& m_stop_requested;
+		std::unique_ptr<DownloadSession> m_session;
+		std::atomic<bool> m_running{false};
+};
+
+#endif // DOWNLOAD_CONTROLLER_HPP

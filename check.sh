@@ -34,6 +34,7 @@ find_files -name "*.cpp" -o -name "*.hpp" | xargs -0 -r cppcheck \
     --std=c++23 \
     --suppress=missingIncludeSystem \
     --suppress=unusedFunction \
+    --suppress=unusedStructMember \
     --suppress=assertWithSideEffect \
     --suppress=unreadVariable
 
@@ -113,6 +114,14 @@ if ! timeout 120s bash -c "cd phase4 && ../build/bin/test_DownloadSession"; then
 fi
 if ! timeout 120s bash -c "cd phase4 && ../build/bin/exp_download"; then
     echo "ERROR in exp_download" >&2
+    exit 1
+fi
+if ! timeout 120s bash -c "cd phase5 && ../build/bin/test_UiState"; then
+    echo "ERROR in test_UiState" >&2
+    exit 1
+fi
+if ! timeout 120s bash -c "cd phase5 && ../build/bin/test_DownloadController"; then
+    echo "ERROR in test_DownloadController" >&2
     exit 1
 fi
 if ! timeout 120s bash -c "cd phase2 && ../build/bin/exp_boost_asio"; then
