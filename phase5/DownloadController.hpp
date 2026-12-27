@@ -19,40 +19,23 @@
 #include "UiState.hpp"
 
 // Headless glue between the tracker/peer core (Phases 2-4) and the UI state
-// (UiStateStore). No FTXUI dependency. Owns a DownloadSession and a
-// TrackerClient by value; holds references to the UiStateStore and the
-// caller's stop flag. The controller must outlive the worker thread that
-// calls run_once().
+// (UiStateStore). No FTXUI dependency. Owns a TrackerClient by value and a
+// DownloadSession (created lazily on the first download attempt, so the
+// resume scan in the session constructor never blocks UI startup); holds
+// references to the UiStateStore and the caller's stop flag. The controller
+// must outlive the worker thread that calls run_once().
 class DownloadController
 {
 	public:
 		DownloadController(const TorrentInfo& info, const std::filesystem::path& output_root, DownloadConfig config,
 		                   TrackerClient tracker, UiStateStore& store, std::atomic<bool>& stop_requested)
 			: m_info(info),
+			  m_output_root(output_root),
+			  m_config(config),
 			  m_tracker(std::move(tracker)),
 			  m_store(store),
 			  m_stop_requested(stop_requested)
 		{
-			// Install our own progress sink (capturing this and the store
-			// by pointer) and point the session at the caller's stop flag
-			// if the caller did not already set one.
-			config.on_progress = [this](const DownloadProgress & progress)
-			{
-				UiState state = m_store.snapshot();
-				state.pieces_verified = progress.pieces_verified;
-				state.piece_count = progress.piece_count;
-				state.bytes_verified = progress.bytes_verified;
-				state.total_size = progress.total_size;
-				m_store.update(state);
-			};
-
-			if (config.stop_requested == nullptr)
-			{
-				config.stop_requested = &m_stop_requested;
-			}
-
-			m_session = std::make_unique<DownloadSession>(info, output_root, config);
-
 			UiState initial;
 			initial.torrent_name = info.name;
 			initial.state = "idle";
@@ -144,6 +127,7 @@ class DownloadController
 
 			try
 			{
+				ensure_session();
 				m_session->download_from_peers(result.peers);
 			}
 			catch (const std::exception& e)
@@ -184,6 +168,42 @@ class DownloadController
 		}
 
 	private:
+		// Creates the DownloadSession on first use. The session constructor
+		// runs a resume scan (SHA-1 over every on-disk piece), which can
+		// take seconds for a large pre-allocated output file; doing it here
+		// keeps that cost on the worker thread instead of blocking UI
+		// startup. Only called from run_once(), which is guarded by
+		// m_running, so no synchronization is needed.
+		void ensure_session()
+		{
+			if (m_session)
+			{
+				return;
+			}
+
+			DownloadConfig config = m_config;
+
+			// Install our own progress sink (capturing this and the store
+			// by pointer) and point the session at the caller's stop flag
+			// if the caller did not already set one.
+			config.on_progress = [this](const DownloadProgress & progress)
+			{
+				UiState state = m_store.snapshot();
+				state.pieces_verified = progress.pieces_verified;
+				state.piece_count = progress.piece_count;
+				state.bytes_verified = progress.bytes_verified;
+				state.total_size = progress.total_size;
+				m_store.update(state);
+			};
+
+			if (config.stop_requested == nullptr)
+			{
+				config.stop_requested = &m_stop_requested;
+			}
+
+			m_session = std::make_unique<DownloadSession>(m_info, m_output_root, config);
+		}
+
 		// Syncs the progress fields of `state` from the session's `have`
 		// bitfield. Needed when download_from_peers() returns without
 		// calling download_from_peer() (pre-seeded complete output), so no
@@ -234,6 +254,8 @@ class DownloadController
 		}
 
 		TorrentInfo m_info;
+		std::filesystem::path m_output_root;
+		DownloadConfig m_config;
 		TrackerClient m_tracker;
 		UiStateStore& m_store;
 		std::atomic<bool>& m_stop_requested;

@@ -24,6 +24,12 @@ if(POLICY CMP0167)
 endif()
 find_package(Boost REQUIRED COMPONENTS unit_test_framework)
 
+# FTXUI 5.0 (libftxui-dev): imported targets ftxui::screen, ftxui::dom,
+# ftxui::component. The config sets no INTERFACE_INCLUDE_DIRECTORIES —
+# headers live in the default /usr/include, so no SYSTEM marking is
+# needed or possible (plan_phase5.md, Step 5).
+find_package(ftxui REQUIRED)
+
 # Fallback for CMake versions whose find module lacks the Boost::headers target:
 # expose the system include dir instead (cmake_transition.md, decision 3).
 if(TARGET Boost::headers)
@@ -51,7 +57,7 @@ else()
     endif()
 endif()
 
-# The 20 regular executables — target names must stay identical to the old binaries.
+# The 21 regular executables — target names must stay identical to the old binaries.
 add_executable(test_BencodeParser phase1/test_BencodeParser.cpp)
 add_executable(exp_sha_hash phase1/exp_sha_hash.cpp)
 add_executable(exp_read_torrent phase1/exp_read_torrent.cpp)
@@ -72,6 +78,7 @@ add_executable(exp_download phase4/exp_download.cpp)
 add_executable(test_UiState phase5/test_UiState.cpp)
 add_executable(test_DownloadController phase5/test_DownloadController.cpp)
 add_executable(exp_tui_smoke phase5/exp_tui_smoke.cpp)
+add_executable(torrenttop phase5/torrenttop.cpp)
 
 set(TORRENTTOP_TARGETS
     test_BencodeParser
@@ -94,6 +101,7 @@ set(TORRENTTOP_TARGETS
     test_UiState
     test_DownloadController
     exp_tui_smoke
+    torrenttop
 )
 
 foreach(t IN LISTS TORRENTTOP_TARGETS)
@@ -121,6 +129,9 @@ target_link_libraries(test_PiecePicker PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_DownloadSession PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_UiState PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_DownloadController PRIVATE Boost::unit_test_framework)
+
+# FTXUI for the terminal shell only (plan_phase5.md, Step 5).
+target_link_libraries(torrenttop PRIVATE ftxui::screen ftxui::dom ftxui::component)
 
 # ctest: only the test_* executables. exp_announce hits live network and stays out.
 enable_testing()
