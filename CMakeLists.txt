@@ -51,7 +51,7 @@ else()
     endif()
 endif()
 
-# The 19 regular executables — target names must stay identical to the old binaries.
+# The 20 regular executables — target names must stay identical to the old binaries.
 add_executable(test_BencodeParser phase1/test_BencodeParser.cpp)
 add_executable(exp_sha_hash phase1/exp_sha_hash.cpp)
 add_executable(exp_read_torrent phase1/exp_read_torrent.cpp)
@@ -71,6 +71,7 @@ add_executable(test_DownloadSession phase4/test_DownloadSession.cpp)
 add_executable(exp_download phase4/exp_download.cpp)
 add_executable(test_UiState phase5/test_UiState.cpp)
 add_executable(test_DownloadController phase5/test_DownloadController.cpp)
+add_executable(exp_tui_smoke phase5/exp_tui_smoke.cpp)
 
 set(TORRENTTOP_TARGETS
     test_BencodeParser
@@ -92,6 +93,7 @@ set(TORRENTTOP_TARGETS
     exp_download
     test_UiState
     test_DownloadController
+    exp_tui_smoke
 )
 
 foreach(t IN LISTS TORRENTTOP_TARGETS)

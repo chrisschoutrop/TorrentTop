@@ -124,6 +124,10 @@ if ! timeout 120s bash -c "cd phase5 && ../build/bin/test_DownloadController"; t
     echo "ERROR in test_DownloadController" >&2
     exit 1
 fi
+if ! timeout 120s bash -c "cd phase5 && ../build/bin/exp_tui_smoke"; then
+    echo "ERROR in exp_tui_smoke" >&2
+    exit 1
+fi
 if ! timeout 120s bash -c "cd phase2 && ../build/bin/exp_boost_asio"; then
     echo "ERROR in exp_boost_asio" >&2
     exit 1
