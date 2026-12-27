@@ -2,9 +2,11 @@
 #define DOWNLOAD_SESSION_HPP
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -19,12 +21,27 @@
 #include "FileWriter.hpp"
 #include "PiecePicker.hpp"
 
+struct DownloadProgress
+{
+	size_t pieces_verified = 0;
+	size_t piece_count = 0;
+	uint64_t bytes_verified = 0; // sum of info.piece_size(i) over verified pieces
+	uint64_t total_size = 0;
+};
+
 struct DownloadConfig
 {
 	PeerConfig peer_config;
 	PiecePicker::Strategy strategy = PiecePicker::Strategy::RarestFirst;
 	uint64_t picker_seed = 0;
 	int max_corrupt_attempts = 3;
+	// Optional progress sink, invoked on the download thread. Every
+	// invocation is wrapped in try/catch: a throwing sink cannot abort
+	// the download.
+	std::function<void(const DownloadProgress&)> on_progress;
+	// Cooperative cancellation: when non-null and set, download loops
+	// throw std::runtime_error (#f2a1b3) at their next check point.
+	const std::atomic<bool>* stop_requested = nullptr;
 };
 
 // Single-peer, sequential download to disk. Owns a FileWriter,
@@ -58,12 +75,35 @@ class DownloadSession
 			return m_have;
 		}
 
+		// Emits one final progress report before rethrowing, so a caller
+		// watching on_progress sees the state at the point of failure.
+		// download_from_peers() does not emit its own failure progress.
 		void download_from_peer(const std::string& ip, uint16_t port)
 		{
+			try
+			{
+				download_from_peer_impl(ip, port);
+			}
+			catch (...)
+			{
+				emit_progress();
+				throw;
+			}
+		}
+
+		void download_from_peer_impl(const std::string& ip, uint16_t port)
+		{
+			// Initial progress, lazily at the top of the call (not in the
+			// constructor, which runs before construction completes) so a
+			// resume case reports pre-existing pieces.
+			emit_progress();
+
 			if (is_complete())
 			{
 				return; // No socket opened.
 			}
+
+			check_stop();
 
 			PeerConnection conn(m_config.peer_config);
 			conn.connect(ip, port);
@@ -81,6 +121,8 @@ class DownloadSession
 			// stalls this loop until PeerConnection's read timeout fires.
 			while (!got_bitfield)
 			{
+				check_stop();
+
 				const std::optional<WireMessage> msg = conn.receive_message();
 
 				if (!msg.has_value())
@@ -105,6 +147,8 @@ class DownloadSession
 
 			while (!is_complete())
 			{
+				check_stop();
+
 				if (choked)
 				{
 					// Wait for an Unchoke (or other state updates) without
@@ -160,6 +204,8 @@ class DownloadSession
 					// Drain messages until the matching Piece arrives.
 					while (true)
 					{
+						check_stop();
+
 						const std::optional<WireMessage> msg = conn.receive_message();
 
 						if (!msg.has_value())
@@ -207,6 +253,7 @@ class DownloadSession
 					m_have.set_bit(piece_index);
 					conn.send_have(piece_index);
 					m_picker.mark_received(piece_index);
+					emit_progress();
 				}
 				else if (m_assembler.is_corrupt(piece_index))
 				{
@@ -254,12 +301,22 @@ class DownloadSession
 					return;
 				}
 
+				check_stop();
+
 				try
 				{
 					download_from_peer(peer.ip, peer.port);
 				}
 				catch (const std::exception&)
 				{
+					// A stop request must not be swallowed into a peer
+					// fallback: rethrow immediately without resetting
+					// picker/assembler state or trying the next peer.
+					if (m_config.stop_requested != nullptr && *m_config.stop_requested)
+					{
+						throw;
+					}
+
 					// A piece left in-flight by the failed attempt must
 					// not stay locked out for the next peer, and any
 					// partially assembled piece must be reset so the
@@ -322,6 +379,52 @@ class DownloadSession
 
 	private:
 		static constexpr uint64_t kBlockSize = 16384;
+
+		// Throws the dedicated stop exception when the caller-supplied
+		// stop flag is set. Checked before connect(), at the top of every
+		// receive loop, at the top of the piece loop, and before each
+		// peer attempt in download_from_peers().
+		void check_stop() const
+		{
+			if (m_config.stop_requested != nullptr && *m_config.stop_requested)
+			{
+				throw std::runtime_error("#f2a1b3: download stopped by request");
+			}
+		}
+
+		// Builds a DownloadProgress from `have` (bytes_verified is derived
+		// from info.piece_size(i) rather than a separate counter that
+		// could drift) and invokes on_progress, swallowing any exception
+		// the sink throws so a UI error cannot abort the download.
+		void emit_progress() const
+		{
+			if (m_config.on_progress == nullptr)
+			{
+				return;
+			}
+
+			DownloadProgress progress;
+			progress.piece_count = m_info.piece_count();
+			progress.total_size = m_info.total_size;
+
+			for (size_t i = 0; i < m_have.size(); ++i)
+			{
+				if (m_have.get_bit(i))
+				{
+					++progress.pieces_verified;
+					progress.bytes_verified += m_info.piece_size(i);
+				}
+			}
+
+			try
+			{
+				m_config.on_progress(progress);
+			}
+			catch (...)
+			{
+				// Intentionally swallowed: progress reporting is best-effort.
+			}
+		}
 
 		// Shared Choke/Unchoke/Have handling for the three receive sites
 		// in download_from_peer(). Have indices outside the torrent's

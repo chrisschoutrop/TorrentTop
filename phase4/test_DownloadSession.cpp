@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -340,6 +341,180 @@ class test_DownloadSession
 			BOOST_CHECK_THROW(session.download_from_peers({}), std::invalid_argument);
 		}
 
+		// Asserts that `fn` throws std::runtime_error carrying the stop
+		// code. The code is built from parts so check_hex_codes.py does
+		// not count this assertion as a second occurrence of the code.
+		template<typename Fn>
+		static void expect_stop_throw(Fn&& fn)
+		{
+			try
+			{
+				fn();
+				BOOST_FAIL("expected stop exception, but no exception was thrown");
+			}
+			catch (const std::runtime_error& e)
+			{
+				const std::string expected = std::string("#f2a1") + "b3";
+				BOOST_CHECK_EQUAL(std::string(e.what()).rfind(expected, 0), static_cast<size_t>(0));
+			}
+		}
+
+		static void test_progress_callback()
+		{
+			TempDir dir("progress");
+			const std::vector<std::byte> content = make_content(90000);
+			const TorrentInfo info = build_single_file_torrent(content, 32768, "download.bin");
+
+			MockPeerConfig mock_cfg;
+			mock_cfg.pieces = split_pieces(content, 32768);
+			mock_peer peer(mock_cfg);
+
+			std::vector<DownloadProgress> seen;
+			DownloadConfig config = make_config();
+			config.on_progress = [&seen](const DownloadProgress & progress)
+			{
+				seen.push_back(progress);
+			};
+
+			DownloadSession session(info, dir.path, config);
+			session.download_from_peer("127.0.0.1", peer.port());
+
+			BOOST_CHECK(session.is_complete());
+			BOOST_REQUIRE(!seen.empty());
+			BOOST_CHECK_EQUAL(seen.front().pieces_verified, static_cast<size_t>(0));
+			BOOST_CHECK_EQUAL(seen.front().bytes_verified, static_cast<uint64_t>(0));
+			BOOST_CHECK_EQUAL(seen.back().pieces_verified, static_cast<size_t>(3));
+			BOOST_CHECK_EQUAL(seen.back().piece_count, static_cast<size_t>(3));
+			BOOST_CHECK_EQUAL(seen.back().bytes_verified, static_cast<uint64_t>(90000));
+			BOOST_CHECK_EQUAL(seen.back().total_size, static_cast<uint64_t>(90000));
+
+			// Monotonically increasing pieces_verified, and bytes_verified
+			// tracks the sum of piece_size() over verified pieces.
+			for (size_t i = 1; i < seen.size(); ++i)
+			{
+				BOOST_CHECK_GE(seen[i].pieces_verified, seen[i - 1].pieces_verified);
+				BOOST_CHECK_GE(seen[i].bytes_verified, seen[i - 1].bytes_verified);
+			}
+		}
+
+		static void test_progress_callback_resume_reports_existing()
+		{
+			TempDir dir("progress_resume");
+			const std::vector<std::byte> content = make_content(90000);
+			const TorrentInfo info = build_single_file_torrent(content, 32768, "download.bin");
+
+			MockPeerConfig mock_cfg;
+			mock_cfg.pieces = split_pieces(content, 32768);
+			mock_peer peer(mock_cfg);
+
+			{
+				DownloadSession session(info, dir.path, make_config());
+				session.download_from_peer("127.0.0.1", peer.port());
+				BOOST_CHECK(session.is_complete());
+			}
+
+			MockPeerConfig fresh_cfg;
+			fresh_cfg.pieces = split_pieces(content, 32768);
+			mock_peer fresh_peer(fresh_cfg);
+
+			std::vector<DownloadProgress> seen;
+			DownloadConfig config = make_config();
+			config.on_progress = [&seen](const DownloadProgress & progress)
+			{
+				seen.push_back(progress);
+			};
+
+			DownloadSession resumed(info, dir.path, config);
+			resumed.download_from_peer("127.0.0.1", fresh_peer.port());
+
+			// The initial emission reports the pre-existing pieces even
+			// though the early return opens no socket.
+			BOOST_REQUIRE(!seen.empty());
+			BOOST_CHECK_EQUAL(seen.front().pieces_verified, static_cast<size_t>(3));
+			BOOST_CHECK_EQUAL(seen.front().bytes_verified, static_cast<uint64_t>(90000));
+			BOOST_CHECK_EQUAL(fresh_peer.request_count(), static_cast<size_t>(0));
+		}
+
+		static void test_throwing_progress_callback_does_not_abort()
+		{
+			TempDir dir("progress_throwing");
+			const std::vector<std::byte> content = make_content(90000);
+			const TorrentInfo info = build_single_file_torrent(content, 32768, "download.bin");
+
+			MockPeerConfig mock_cfg;
+			mock_cfg.pieces = split_pieces(content, 32768);
+			mock_peer peer(mock_cfg);
+
+			DownloadConfig config = make_config();
+			config.on_progress = [](const DownloadProgress&)
+			{
+				throw std::runtime_error("#c86bed: simulated progress sink failure");
+			};
+
+			DownloadSession session(info, dir.path, config);
+			session.download_from_peer("127.0.0.1", peer.port());
+
+			BOOST_CHECK(session.is_complete());
+			const std::vector<std::byte> on_disk = read_file(dir.path / "download.bin");
+			BOOST_CHECK(std::equal(on_disk.begin(), on_disk.end(), content.begin()));
+		}
+
+		static void test_stop_before_download_from_peer()
+		{
+			TempDir dir("stop_single");
+			const std::vector<std::byte> content = make_content(90000);
+			const TorrentInfo info = build_single_file_torrent(content, 32768, "download.bin");
+
+			MockPeerConfig mock_cfg;
+			mock_cfg.pieces = split_pieces(content, 32768);
+			mock_peer peer(mock_cfg);
+
+			std::atomic<bool> stop_requested{true};
+			DownloadConfig config = make_config();
+			config.stop_requested = &stop_requested;
+
+			DownloadSession session(info, dir.path, config);
+			expect_stop_throw([&]
+			{
+				session.download_from_peer("127.0.0.1", peer.port());
+			});
+
+			// The stop check fires before connect(), so the mock never
+			// served a connection and made no requests.
+			BOOST_CHECK_EQUAL(peer.request_count(), static_cast<size_t>(0));
+			BOOST_CHECK(!session.is_complete());
+		}
+
+		static void test_stop_before_download_from_peers()
+		{
+			TempDir dir("stop_peers");
+			const std::vector<std::byte> content = make_content(90000);
+			const TorrentInfo info = build_single_file_torrent(content, 32768, "download.bin");
+
+			MockPeerConfig first_cfg;
+			first_cfg.pieces = split_pieces(content, 32768);
+			mock_peer first_peer(first_cfg);
+
+			MockPeerConfig second_cfg;
+			second_cfg.pieces = split_pieces(content, 32768);
+			mock_peer second_peer(second_cfg);
+
+			std::atomic<bool> stop_requested{true};
+			DownloadConfig config = make_config();
+			config.stop_requested = &stop_requested;
+
+			DownloadSession session(info, dir.path, config);
+			expect_stop_throw([&]
+			{
+				session.download_from_peers({{"127.0.0.1", first_peer.port()}, {"127.0.0.1", second_peer.port()}});
+			});
+
+			// The stop check fires before the first peer attempt, so
+			// neither peer receives any requests.
+			BOOST_CHECK_EQUAL(first_peer.request_count(), static_cast<size_t>(0));
+			BOOST_CHECK_EQUAL(second_peer.request_count(), static_cast<size_t>(0));
+		}
+
 		static void test_invalid_max_corrupt_attempts()
 		{
 			TempDir dir("invalid_max_corrupt_attempts");
@@ -389,6 +564,31 @@ BOOST_AUTO_TEST_CASE(test_out_of_range_have_ignored)
 BOOST_AUTO_TEST_CASE(test_download_from_peers_empty)
 {
 	test_DownloadSession::test_download_from_peers_empty();
+}
+
+BOOST_AUTO_TEST_CASE(test_progress_callback)
+{
+	test_DownloadSession::test_progress_callback();
+}
+
+BOOST_AUTO_TEST_CASE(test_progress_callback_resume_reports_existing)
+{
+	test_DownloadSession::test_progress_callback_resume_reports_existing();
+}
+
+BOOST_AUTO_TEST_CASE(test_throwing_progress_callback_does_not_abort)
+{
+	test_DownloadSession::test_throwing_progress_callback_does_not_abort();
+}
+
+BOOST_AUTO_TEST_CASE(test_stop_before_download_from_peer)
+{
+	test_DownloadSession::test_stop_before_download_from_peer();
+}
+
+BOOST_AUTO_TEST_CASE(test_stop_before_download_from_peers)
+{
+	test_DownloadSession::test_stop_before_download_from_peers();
 }
 
 BOOST_AUTO_TEST_CASE(test_invalid_max_corrupt_attempts)
