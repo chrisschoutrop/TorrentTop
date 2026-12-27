@@ -1,6 +1,7 @@
 #ifndef TORRENT_INFO_HPP
 #define TORRENT_INFO_HPP
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -32,6 +33,11 @@ struct TorrentInfo
 	std::string name;
 	std::vector<TorrentFile> files;
 	bool is_multi_file = false;
+	// Tracker URLs from top-level "announce" then "announce-list" (tiers flattened
+	// in order, duplicates removed keeping first occurrence). Empty when neither
+	// key is present. Only http:// URLs are accepted (HttpTransport supports no
+	// other scheme); see parse_torrent().
+	std::vector<std::string> announce_urls;
 
 	size_t piece_count() const
 	{
@@ -111,6 +117,47 @@ inline std::array<std::byte, 20> compute_info_hash(std::span<const std::byte> in
 
 namespace torrent_info_detail
 {
+// Tracker URLs are untrusted: reject empty URLs, control bytes (< 0x20 or 0x7f),
+// and any whitespace (space included). Only http:// is accepted, since
+// HttpTransport supports no other scheme. Each violation gets its own code.
+inline void validate_announce_url(const std::string& url)
+{
+	if (url.empty())
+	{
+		throw std::invalid_argument("#5e1a2b: announce URL is empty");
+	}
+
+	for (const char c : url)
+	{
+		const auto byte_value = static_cast<unsigned char>(c);
+
+		if (byte_value < 0x20 || byte_value == 0x7f)
+		{
+			throw std::invalid_argument("#6f2b3c: announce URL contains a control byte");
+		}
+
+		if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f')
+		{
+			throw std::invalid_argument("#7a3c4d: announce URL contains whitespace");
+		}
+	}
+
+	if (url.rfind("http://", 0) != 0)
+	{
+		throw std::invalid_argument("#8b4d5e: announce URL must start with \"http://\"");
+	}
+}
+
+// Append a validated URL to `urls`, skipping duplicates (first occurrence wins).
+inline void add_announce_url(std::vector<std::string>& urls, const std::string& url)
+{
+	validate_announce_url(url);
+
+	if (std::find(urls.begin(), urls.end(), url) == urls.end())
+	{
+		urls.push_back(url);
+	}
+}
 // Torrent-supplied names/paths are untrusted: reject empty components, "." and
 // "..", and any component containing '/', '\\', or a NUL byte. The caller
 // supplies the error code so each call site keeps a unique #<6-hex>.
@@ -154,6 +201,70 @@ inline TorrentInfo parse_torrent(const std::vector<std::byte>& torrent_bytes)
 	}
 
 	TorrentInfo result;
+
+	// Top-level tracker URLs: "announce" first, then "announce-list" tiers
+	// flattened in order. Absent keys are valid (announce_urls stays empty).
+	// Extracted before the info dict is validated so a malformed tracker
+	// entry is reported even if the info dict is also broken.
+	auto announce_it = top.find(bencode_detail::make_key("announce"));
+
+	if (announce_it != top.end())
+	{
+		const Bytes* announce_bytes = announce_it->second.as_bytes();
+
+		if (announce_bytes == nullptr)
+		{
+			throw std::invalid_argument("#9c5e6f: \"announce\" is not a byte string");
+		}
+
+		torrent_info_detail::add_announce_url(result.announce_urls,
+		                                      bencode_detail::bytes_to_string(*announce_bytes));
+	}
+
+	auto announce_list_it = top.find(bencode_detail::make_key("announce-list"));
+
+	if (announce_list_it != top.end())
+	{
+		const List* announce_list = announce_list_it->second.as_list();
+
+		if (announce_list == nullptr)
+		{
+			throw std::invalid_argument("#ad6f7a: \"announce-list\" is not a list");
+		}
+
+		if (announce_list->empty())
+		{
+			throw std::invalid_argument("#be7a8b: \"announce-list\" must not be empty");
+		}
+
+		for (const BencodeValue& tier_value : *announce_list)
+		{
+			const List* tier = tier_value.as_list();
+
+			if (tier == nullptr)
+			{
+				throw std::invalid_argument("#cf8b9c: \"announce-list\" tier is not a list");
+			}
+
+			if (tier->empty())
+			{
+				throw std::invalid_argument("#d09c0d: \"announce-list\" tier must not be empty");
+			}
+
+			for (const BencodeValue& url_value : *tier)
+			{
+				const Bytes* url_bytes = url_value.as_bytes();
+
+				if (url_bytes == nullptr)
+				{
+					throw std::invalid_argument("#e1ad1e: \"announce-list\" URL is not a byte string");
+				}
+
+				torrent_info_detail::add_announce_url(result.announce_urls,
+				                                      bencode_detail::bytes_to_string(*url_bytes));
+			}
+		}
+	}
 
 	// The raw span of the info dict IS the exact byte range to hash (valid while torrent_bytes lives).
 	result.info_hash = compute_info_hash(info_value.raw);

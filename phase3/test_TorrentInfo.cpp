@@ -127,6 +127,24 @@ class test_TorrentInfo
 			return convert_string_to_bytes(bencoded);
 		}
 
+		// Assemble a synthetic torrent with top-level keys before "info" (sorted-key order:
+		// "announce" < "announce-list" < "info"). top_level must be a sequence of
+		// bencoded key/value pairs, e.g. "8:announce17:http://tracker1/".
+		static std::vector<std::byte> make_torrent_with_top_level(const std::string& top_level,
+		        const std::string& info_body,
+		        const std::string& pieces_payload)
+		{
+			const std::string bencoded = "d" + top_level + "4:infod" + info_body + "6:pieces" +
+			                             std::to_string(pieces_payload.size()) + ":" + pieces_payload + "ee";
+			return convert_string_to_bytes(bencoded);
+		}
+
+		// Bencode a byte string: "<len>:<payload>".
+		static std::string bencode_string(const std::string& payload)
+		{
+			return std::to_string(payload.size()) + ":" + payload;
+		}
+
 		static void test_arch_torrent()
 		{
 			const std::vector<std::byte> data = readFileData("../phase1/archlinux-2026.10.01-x86_64.iso.torrent");
@@ -142,6 +160,10 @@ class test_TorrentInfo
 			BOOST_CHECK_EQUAL(info.total_size, 1640497152u);
 			BOOST_CHECK_EQUAL(info.piece_count(), static_cast<size_t>(3129));
 			BOOST_CHECK_EQUAL(info.name, "archlinux-2026.10.01-x86_64.iso");
+			// The Arch torrent has no "announce"/"announce-list" keys (only
+			// "comment", "created by", "creation date", "info", "url-list"),
+			// so announce_urls stays empty.
+			BOOST_CHECK(info.announce_urls.empty());
 			BOOST_CHECK(!info.is_multi_file);
 			BOOST_REQUIRE_EQUAL(info.files.size(), static_cast<size_t>(1));
 			BOOST_CHECK(info.files[0].path == std::vector<std::string> {"archlinux-2026.10.01-x86_64.iso"});
@@ -234,6 +256,92 @@ class test_TorrentInfo
 			BOOST_CHECK_EQUAL(info.files[2].length, 400u);
 		}
 
+		static void test_announce_urls()
+		{
+			const std::string info_body = "6:lengthi1000e4:name4:test12:piece lengthi512e";
+			const std::string both_hashes = std::string(kHash0) + kHash1;
+
+			// Single "announce" only.
+			{
+				const TorrentInfo info = parse_torrent(make_torrent_with_top_level(
+				        "8:announce" + bencode_string("http://tracker1.example/announce"), info_body, both_hashes));
+				BOOST_REQUIRE_EQUAL(info.announce_urls.size(), static_cast<size_t>(1));
+				BOOST_CHECK_EQUAL(info.announce_urls[0], "http://tracker1.example/announce");
+			}
+
+			// "announce-list" with multiple tiers and duplicates: tiers are flattened
+			// in order and duplicates are removed keeping the first occurrence.
+			{
+				const std::string top_level = "13:announce-listl"
+				                              "l" + bencode_string("http://a.example/") + bencode_string("http://b.example/") + "e"
+				                              "l" + bencode_string("http://b.example/") + bencode_string("http://c.example/") + "e"
+				                              "e";
+				const TorrentInfo info = parse_torrent(make_torrent_with_top_level(top_level, info_body, both_hashes));
+				const std::vector<std::string> expected{"http://a.example/", "http://b.example/", "http://c.example/"};
+				BOOST_CHECK(info.announce_urls == expected);
+			}
+
+			// Both keys present: "announce" first, then the tiers, deduplicated.
+			{
+				const std::string top_level = "8:announce" + bencode_string("http://a.example/") +
+				                              "13:announce-listl"
+				                              "l" + bencode_string("http://a.example/") + bencode_string("http://b.example/") + "e"
+				                              "e";
+				const TorrentInfo info = parse_torrent(make_torrent_with_top_level(top_level, info_body, both_hashes));
+				const std::vector<std::string> expected{"http://a.example/", "http://b.example/"};
+				BOOST_CHECK(info.announce_urls == expected);
+			}
+
+			// Absent keys: empty vector (also covered by the Arch torrent test).
+			{
+				const TorrentInfo info = parse_torrent(make_torrent(info_body, both_hashes));
+				BOOST_CHECK(info.announce_urls.empty());
+			}
+		}
+
+		static void test_announce_malformed_inputs()
+		{
+			const std::string info_body = "6:lengthi1000e4:name4:test12:piece lengthi512e";
+			const std::string both_hashes = std::string(kHash0) + kHash1;
+
+			// "announce" present but not a byte string.
+			expect_parse_error(make_torrent_with_top_level("8:announcei42e", info_body, both_hashes), "9c5e6f");
+
+			// "announce-list" present but not a list.
+			expect_parse_error(make_torrent_with_top_level("13:announce-list" + bencode_string("http://a.example/"),
+			                   info_body, both_hashes), "ad6f7a");
+
+			// Empty "announce-list".
+			expect_parse_error(make_torrent_with_top_level("13:announce-listle", info_body, both_hashes), "be7a8b");
+
+			// Tier that is a bare byte string, not a list.
+			expect_parse_error(make_torrent_with_top_level("13:announce-listl" + bencode_string("http://a.example/") + "e",
+			                   info_body, both_hashes), "cf8b9c");
+
+			// Empty tier: outer list, one empty inner list, close outer list.
+			expect_parse_error(make_torrent_with_top_level("13:announce-listlle" "e", info_body, both_hashes), "d09c0d");
+
+			// URL present but not a byte string.
+			expect_parse_error(make_torrent_with_top_level("13:announce-listlli42eee", info_body, both_hashes), "e1ad1e");
+
+			// Empty URL.
+			expect_parse_error(make_torrent_with_top_level("8:announce0:", info_body, both_hashes), "5e1a2b");
+
+			// Control byte (0x01) in URL.
+			expect_parse_error(make_torrent_with_top_level("8:announce" + bencode_string("http://a.example/\x01"),
+			                   info_body, both_hashes), "6f2b3c");
+
+			// Whitespace (space) in URL.
+			expect_parse_error(make_torrent_with_top_level("8:announce" + bencode_string("http://a.example/ x"),
+			                   info_body, both_hashes), "7a3c4d");
+
+			// Non-http:// scheme: https:// and udp:// are both rejected.
+			expect_parse_error(make_torrent_with_top_level("8:announce" + bencode_string("https://a.example/"),
+			                   info_body, both_hashes), "8b4d5e");
+			expect_parse_error(make_torrent_with_top_level("8:announce" + bencode_string("udp://a.example:6969/"),
+			                   info_body, both_hashes), "8b4d5e");
+		}
+
 		static void test_malformed_inputs()
 		{
 			const std::string both_hashes = std::string(kHash0) + kHash1;
@@ -297,6 +405,16 @@ BOOST_AUTO_TEST_CASE(test_synthetic_single_file)
 BOOST_AUTO_TEST_CASE(test_synthetic_multi_file)
 {
 	test_TorrentInfo::test_synthetic_multi_file();
+}
+
+BOOST_AUTO_TEST_CASE(test_announce_urls)
+{
+	test_TorrentInfo::test_announce_urls();
+}
+
+BOOST_AUTO_TEST_CASE(test_announce_malformed_inputs)
+{
+	test_TorrentInfo::test_announce_malformed_inputs();
 }
 
 BOOST_AUTO_TEST_CASE(test_malformed_inputs)
