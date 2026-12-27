@@ -42,9 +42,11 @@ File I/O for assembled pieces remains Phase 4.
 - ✅ Strategy for picking which pieces to download (random, first available, rarest first)
 - ✅ Single-peer download to disk with resume scan; parallel multi-peer download deferred to Phase 6
 
-## Phase 5 (Interface, FTXUI)
-- TUI Layout design
-- Render loop
+## ✅ Phase 5 (Interface, FTXUI)
+- ✅ TUI Layout design
+- ✅ Render loop
+- ✅ `torrenttop` CLI: `torrenttop <file.torrent> <output_dir> [--strategy rarest|sequential|random] [--seed N]`; keys `q` quit, `r` re-announce, `p` pause rendering; `Ctrl-C`/`SIGTERM` exit cleanly
+- ✅ Headless smoke test (`exp_tui_smoke`) driving the controller against a local tracker + mock peer
 
 ## Phase 6 (Networking 3)
 - 6a Multi-peer + seeding
@@ -57,7 +59,15 @@ Requires GCC or Clang, CMake ≥ 3.28, FTXUI and Boost (the unit tests use [Boos
 ```sh
 cmake -S . -B build
 cmake --build build -j
-ctest --test-dir build   # runs the 10 test_* executables from their phase dirs
+ctest --test-dir build   # runs the 12 test_* executables from their phase dirs
 ```
 
 Binaries land in `build/bin`; run them from their phase dir (`exp_read_torrent` reads a relative `.torrent` path). The full gate is `bash check.sh`. Fuzzing: `bash phase1/fuzzer_run.sh` (Clang, libFuzzer; extra args like `-max_total_time=30` are passed through).
+
+Manual smoke test for the TUI (requires a TTY and a `.torrent` with a reachable `http://` tracker):
+
+```sh
+./build/bin/torrenttop phase1/archlinux-2026.10.01-x86_64.iso.torrent /tmp/tt_out
+```
+
+Confirm progress advances, terminal resize works, and `q` / `Ctrl-C` exits cleanly. The headless equivalent (`exp_tui_smoke`) runs in `bash check.sh`.
