@@ -529,6 +529,22 @@ class test_DownloadSession
 			negative.max_corrupt_attempts = -1;
 			BOOST_CHECK_THROW(DownloadSession(info, dir.path, negative), std::invalid_argument);
 		}
+
+		static void test_download_from_peers_all_fail_throws()
+		{
+			TempDir dir("all_peers_fail");
+			const std::vector<std::byte> content = make_content(90000);
+			const TorrentInfo info = build_single_file_torrent(content, 32768, "download.bin");
+
+			DownloadSession session(info, dir.path, make_config());
+
+			// Both peers are closed loopback ports: every attempt fails
+			// and the session is incomplete, so the last error must be
+			// rethrown rather than silently returning.
+			const std::vector<Peer> peers = {{"127.0.0.1", 1}, {"127.0.0.1", 2}};
+			BOOST_CHECK_THROW(session.download_from_peers(peers), std::runtime_error);
+			BOOST_CHECK(!session.is_complete());
+		}
 };
 
 BOOST_AUTO_TEST_CASE(test_single_file_download)
@@ -594,4 +610,9 @@ BOOST_AUTO_TEST_CASE(test_stop_before_download_from_peers)
 BOOST_AUTO_TEST_CASE(test_invalid_max_corrupt_attempts)
 {
 	test_DownloadSession::test_invalid_max_corrupt_attempts();
+}
+
+BOOST_AUTO_TEST_CASE(test_download_from_peers_all_fail_throws)
+{
+	test_DownloadSession::test_download_from_peers_all_fail_throws();
 }

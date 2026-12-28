@@ -321,7 +321,7 @@ class DownloadSession
 				{
 					download_from_peer(peer.ip, peer.port);
 				}
-				catch (const std::exception&)
+				catch (...)
 				{
 					// A stop request must not be swallowed into a peer
 					// fallback: rethrow immediately without resetting
