@@ -262,7 +262,7 @@ int main(int argc, char* argv[])
 
 	if (::pthread_sigmask(SIG_BLOCK, &blocked, nullptr) != 0)
 	{
-		std::cerr << "torrenttop: #f6a7b8: cannot block signals: " << std::strerror(errno) << '\n';
+		std::cerr << "torrenttop: #7e3d9f: cannot block signals: " << std::strerror(errno) << '\n';
 		::close(signal_pipe[0]);
 		::close(signal_pipe[1]);
 		return 1;
