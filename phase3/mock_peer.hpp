@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <boost/asio.hpp>
@@ -198,8 +200,88 @@ class mock_peer
 
 		void handle_connection(boost::asio::ip::tcp::socket & socket)
 		{
+			// Bound every blocking read/write below with 5 s socket timeouts.
+			// Boost.Asio has no receive_timeout/send_timeout socket option
+			// (verified against Boost 1.90), and its blocking read_some()
+			// polls first, so SO_RCVTIMEO/SO_SNDTIMEO set via setsockopt()
+			// never fire through the Asio wrappers. The timeouts therefore
+			// only take effect on raw ::read()/::write() on the native fd,
+			// which is what this function uses. A timeout surfaces as
+			// EAGAIN/EWOULDBLOCK and is treated as a clean disconnect
+			// (return), never a throw. The destructor's shutdown() of the
+			// active fd still wakes a parked ::read() immediately.
+			const int fd = socket.native_handle();
+			const struct timeval timeout
+			{
+				5, 0
+			};
+
+			if (::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, static_cast<socklen_t>(sizeof(timeout))) != 0 ||
+			        ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, static_cast<socklen_t>(sizeof(timeout))) != 0)
+			{
+				return;
+			}
+
+			const auto read_exact = [fd](std::span<std::byte> dst) -> bool
+			{
+				size_t done = 0;
+
+				while (done < dst.size())
+				{
+					const ssize_t n = ::read(fd, dst.data() + done, dst.size() - done);
+
+					if (n > 0)
+					{
+						done += static_cast<size_t>(n);
+						continue;
+					}
+
+					if (n < 0 && errno == EINTR)
+					{
+						continue;
+					}
+
+					// EOF, timeout (EAGAIN/EWOULDBLOCK), or any other error:
+					// clean disconnect.
+					return false;
+				}
+
+				return true;
+			};
+
+			const auto write_all = [fd](std::span<const std::byte> src) -> bool
+			{
+				size_t done = 0;
+
+				while (done < src.size())
+				{
+					const ssize_t n = ::write(fd, src.data() + done, src.size() - done);
+
+					if (n > 0)
+					{
+						done += static_cast<size_t>(n);
+						continue;
+					}
+
+					if (n < 0 && errno == EINTR)
+					{
+						continue;
+					}
+
+					// Timeout (EAGAIN/EWOULDBLOCK) or any other error:
+					// clean disconnect.
+					return false;
+				}
+
+				return true;
+			};
+
 			std::array<std::byte, kHandshakeLength> client_hs{};
-			boost::asio::read(socket, boost::asio::buffer(client_hs));
+
+			if (!read_exact(client_hs))
+			{
+				return;
+			}
 
 			if (!is_valid_client_protocol(client_hs))
 			{
@@ -210,16 +292,22 @@ class mock_peer
 			{
 				// Keep the socket open without responding until client timeout or shutdown.
 				std::array<std::byte, 16> sink{};
-				boost::system::error_code ec;
 
 				while (!m_stop.load())
 				{
-					socket.read_some(boost::asio::buffer(sink), ec);
+					const ssize_t n = ::read(fd, sink.data(), sink.size());
 
-					if (ec)
+					if (n > 0)
 					{
-						break;
+						continue;
 					}
+
+					if (n < 0 && errno == EINTR)
+					{
+						continue;
+					}
+
+					break;
 				}
 
 				return;
@@ -244,7 +332,10 @@ class mock_peer
 				reply_hs[info_offset] ^= std::byte{0x01};
 			}
 
-			boost::asio::write(socket, boost::asio::buffer(reply_hs));
+			if (!write_all(reply_hs))
+			{
+				return;
+			}
 
 			if (m_config.handshake != MockPeerConfig::HandshakeMode::Valid)
 			{
@@ -255,7 +346,12 @@ class mock_peer
 			{
 				std::vector<std::byte> prefix;
 				peer_protocol_detail::append_be32(prefix, 0x7FFFFFFFu);
-				boost::asio::write(socket, boost::asio::buffer(prefix));
+
+				if (!write_all(prefix))
+				{
+					return;
+				}
+
 				return;
 			}
 
@@ -267,14 +363,22 @@ class mock_peer
 			}
 
 			const std::vector<std::byte> bf_frame = encode_message(MsgId::Bitfield, bf.to_bytes());
-			boost::asio::write(socket, boost::asio::buffer(bf_frame));
+
+			if (!write_all(bf_frame))
+			{
+				return;
+			}
 
 			if (m_config.spurious_have_index >= 0)
 			{
 				std::vector<std::byte> have_payload;
 				peer_protocol_detail::append_be32(have_payload, static_cast<uint32_t>(m_config.spurious_have_index));
 				const std::vector<std::byte> have_frame = encode_message(MsgId::Have, have_payload);
-				boost::asio::write(socket, boost::asio::buffer(have_frame));
+
+				if (!write_all(have_frame))
+				{
+					return;
+				}
 			}
 
 			bool choked = m_config.choke_then_unchoke_on_first_request;
@@ -282,21 +386,27 @@ class mock_peer
 			if (choked)
 			{
 				const std::vector<std::byte> choke_frame = encode_message(MsgId::Choke, {});
-				boost::asio::write(socket, boost::asio::buffer(choke_frame));
+
+				if (!write_all(choke_frame))
+				{
+					return;
+				}
 			}
 			else
 			{
 				const std::vector<std::byte> unchoke_frame = encode_message(MsgId::Unchoke, {});
-				boost::asio::write(socket, boost::asio::buffer(unchoke_frame));
+
+				if (!write_all(unchoke_frame))
+				{
+					return;
+				}
 			}
 
 			while (!m_stop.load())
 			{
 				std::array<std::byte, 4> len_buf{};
-				boost::system::error_code ec;
-				boost::asio::read(socket, boost::asio::buffer(len_buf), ec);
 
-				if (ec)
+				if (!read_exact(len_buf))
 				{
 					break;
 				}
@@ -321,9 +431,7 @@ class mock_peer
 					frame[i] = len_buf[i];
 				}
 
-				boost::asio::read(socket, boost::asio::buffer(frame.data() + 4, static_cast<size_t>(msg_len)), ec);
-
-				if (ec)
+				if (!read_exact(std::span<std::byte>(frame).subspan(4, static_cast<size_t>(msg_len))))
 				{
 					break;
 				}
@@ -348,7 +456,12 @@ class mock_peer
 					if (req_num == 0 && choked)
 					{
 						const std::vector<std::byte> unchoke_frame = encode_message(MsgId::Unchoke, {});
-						boost::asio::write(socket, boost::asio::buffer(unchoke_frame));
+
+						if (!write_all(unchoke_frame))
+						{
+							return;
+						}
+
 						choked = false;
 					}
 
@@ -375,7 +488,11 @@ class mock_peer
 					if (m_config.inject_keepalive_before_piece)
 					{
 						const std::array<std::byte, 4> keepalive{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0}};
-						boost::asio::write(socket, boost::asio::buffer(keepalive));
+
+						if (!write_all(keepalive))
+						{
+							return;
+						}
 					}
 
 					std::vector<std::byte> piece_payload;
@@ -396,7 +513,11 @@ class mock_peer
 					}
 
 					const std::vector<std::byte> piece_frame = encode_message(MsgId::Piece, piece_payload);
-					boost::asio::write(socket, boost::asio::buffer(piece_frame));
+
+					if (!write_all(piece_frame))
+					{
+						return;
+					}
 				}
 			}
 		}
