@@ -62,6 +62,8 @@ void signal_wait_thread(int pipe_write)
 		if (pipe_write >= 0)
 		{
 			const char byte = 1;
+			// SIGPIPE is ignored process-wide (see main), so a write to a
+			// closed read end returns EPIPE instead of killing the process.
 			(void)::write(pipe_write, &byte, 1);
 		}
 
@@ -213,6 +215,11 @@ std::vector<std::byte> read_file_bytes(const std::string& path)
 
 int main(int argc, char* argv[])
 {
+	// Ignore SIGPIPE process-wide before any thread is spawned: the
+	// sigwait thread writes to the self-pipe, and a write to a closed
+	// read end must return EPIPE, not kill the process.
+	(void)::signal(SIGPIPE, SIG_IGN);
+
 	CliOptions options;
 
 	if (!parse_cli(argc, argv, options))
