@@ -60,10 +60,10 @@ class TuiApp
 			m_signal_pipe_set = true;
 		}
 
-		// Builds the Element tree for one snapshot. Pure: no store access,
-		// no side effects. The gauge fraction is bytes_verified / total_size
-		// (0 when total_size is 0), clamped to [0, 1].
-		static ftxui::Element render_state(const UiState& state)
+		// Gauge fraction: bytes_verified / total_size (0 when total_size
+		// is 0), clamped to [0, 1]. Pure; extracted from render_state()
+		// so the clamping can be unit-tested without a terminal.
+		static double progress_fraction(const UiState& state)
 		{
 			double fraction = 0.0;
 
@@ -76,6 +76,15 @@ class TuiApp
 					fraction = 1.0;
 				}
 			}
+
+			return fraction;
+		}
+
+		// Builds the Element tree for one snapshot. Pure: no store access,
+		// no side effects.
+		static ftxui::Element render_state(const UiState& state)
+		{
+			const double fraction = progress_fraction(state);
 
 			const ftxui::Element header = ftxui::hbox({ftxui::text(state.torrent_name) | ftxui::bold,
 			                              ftxui::text("  [" + state.state + "]") | ftxui::color(state_color(state.state))});
@@ -220,7 +229,9 @@ class TuiApp
 			screen.Loop(component);
 		}
 
-	private:
+	public:
+		// Header colour for a state string. Pure; public so the mapping
+		// can be unit-tested without a terminal.
 		static ftxui::Color state_color(const std::string& state)
 		{
 			if (state == "complete")
@@ -241,6 +252,7 @@ class TuiApp
 			return ftxui::Color::White;
 		}
 
+	private:
 		UiStateStore& m_store;
 		std::atomic<bool>& m_stop_requested;
 		std::atomic<bool>& m_reannounce_requested;

@@ -81,6 +81,7 @@ add_executable(test_DownloadSession phase4/test_DownloadSession.cpp)
 add_executable(exp_download phase4/exp_download.cpp)
 add_executable(test_UiState phase5/test_UiState.cpp)
 add_executable(test_DownloadController phase5/test_DownloadController.cpp)
+add_executable(test_TuiApp phase5/test_TuiApp.cpp)
 add_executable(exp_tui_smoke phase5/exp_tui_smoke.cpp)
 add_executable(torrenttop phase5/torrenttop.cpp)
 
@@ -104,6 +105,7 @@ set(TORRENTTOP_TARGETS
     exp_download
     test_UiState
     test_DownloadController
+    test_TuiApp
     exp_tui_smoke
     torrenttop
 )
@@ -119,7 +121,7 @@ foreach(t IN LISTS TORRENTTOP_TARGETS)
     target_link_libraries(${t} PRIVATE ${TORRENTTOP_BOOST_TARGET})
 endforeach()
 
-# Boost.Test (linked framework) for the 12 unit-test executables only. The fuzzer
+# Boost.Test (linked framework) for the 13 unit-test executables only. The fuzzer
 # target must NOT link it: its build is guarded by -DFUZZER=1 and provides no main().
 target_link_libraries(test_BencodeParser PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_HttpTransport PRIVATE Boost::unit_test_framework)
@@ -133,9 +135,12 @@ target_link_libraries(test_PiecePicker PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_DownloadSession PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_UiState PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_DownloadController PRIVATE Boost::unit_test_framework)
+target_link_libraries(test_TuiApp PRIVATE Boost::unit_test_framework)
 
-# FTXUI for the terminal shell only (plan_phase5.md, Step 5).
+# FTXUI for the terminal shell only (plan_phase5.md, Step 5); test_TuiApp
+# includes TuiApp.hpp and needs the same libraries.
 target_link_libraries(torrenttop PRIVATE ftxui::screen ftxui::dom ftxui::component)
+target_link_libraries(test_TuiApp PRIVATE ftxui::screen ftxui::dom ftxui::component)
 
 # ctest: only the test_* executables. exp_announce hits live network and stays out.
 enable_testing()
@@ -163,6 +168,8 @@ add_test(NAME test_UiState COMMAND test_UiState)
 set_tests_properties(test_UiState PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase5)
 add_test(NAME test_DownloadController COMMAND test_DownloadController)
 set_tests_properties(test_DownloadController PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase5)
+add_test(NAME test_TuiApp COMMAND test_TuiApp)
+set_tests_properties(test_TuiApp PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase5)
 
 # libFuzzer target: separate sanitizer set, must NOT inherit the ASan/UBSan flags above.
 if(TORRENTTOP_BUILD_FUZZERS)
