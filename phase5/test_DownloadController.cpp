@@ -613,6 +613,35 @@ class test_DownloadController
 			BOOST_CHECK_EQUAL(controller.last_min_interval(), static_cast < int64_t > (1800));
 		}
 
+		static void test_failure_reason_control_bytes_sanitized()
+		{
+			TempDir dir("failure_reason_sanitize");
+			const std::vector < std::byte > content = make_content(1000);
+
+			// "failure reason" value with a raw ESC byte (0x1b) followed
+			// by "[31m": bencoded with the raw byte in the string value.
+			// TrackerClient::parse_response() must escape it to \x1B
+			// before it reaches last_error.
+			std::string reason = "bad";
+			reason += static_cast < char > (0x1b);
+			reason += "[31m";
+			const std::string body = "d14:failure reason" + std::to_string(reason.size()) + ":" + reason + "e";
+
+			local_test_server server(http_response(body));
+			const TorrentInfo info = build_torrent(content, 512, "download.bin",
+			                                       "http://127.0.0.1:" + server.port() + "/announce");
+
+			UiStateStore store;
+			std::atomic < bool > stop_requested{false};
+			DownloadController controller(info, dir.path, make_config(), make_tracker(), store, stop_requested);
+
+			const UiState final_state = controller.run_once();
+
+			BOOST_CHECK_EQUAL(final_state.state, "error");
+			BOOST_CHECK_EQUAL(final_state.last_error, "bad\\x1B[31m");
+			BOOST_CHECK(final_state.last_error.find(static_cast < char > (0x1b)) == std::string::npos);
+		}
+
 		static void test_zero_peers_returned()
 		{
 			TempDir dir("zero_peers");
@@ -719,6 +748,11 @@ BOOST_AUTO_TEST_CASE(test_stop_requested_pointer_mismatch)
 BOOST_AUTO_TEST_CASE(test_last_min_interval_recorded)
 {
 	test_DownloadController::test_last_min_interval_recorded();
+}
+
+BOOST_AUTO_TEST_CASE(test_failure_reason_control_bytes_sanitized)
+{
+	test_DownloadController::test_failure_reason_control_bytes_sanitized();
 }
 
 BOOST_AUTO_TEST_CASE(test_reannounce_after_complete_sends_completed)

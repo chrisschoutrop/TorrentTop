@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "../phase2/Logging.hpp"
 #include "../phase2/TrackerClient.hpp"
 #include "../phase3/TorrentInfo.hpp"
 #include "../phase4/DownloadSession.hpp"
@@ -110,7 +111,7 @@ class DownloadController
 			catch (const std::exception& e)
 			{
 				state.state = "error";
-				state.last_error = e.what();
+				state.last_error = sanitize_for_logging(e.what());
 				m_store.update(state);
 				return state;
 			}
@@ -130,6 +131,9 @@ class DownloadController
 			if (failure_it != result.results.end())
 			{
 				state.state = "error";
+				// failure_reason is already sanitized upstream by
+				// TrackerClient::parse_response() (sanitize_for_logging),
+				// so it is safe to store for UI display as-is.
 				state.last_error = *failure_it->response->failure_reason;
 				m_store.update(state);
 				return state;
@@ -185,7 +189,7 @@ class DownloadController
 				}
 
 				state.state = "error";
-				state.last_error = e.what();
+				state.last_error = sanitize_for_logging(e.what());
 				m_store.update(state);
 				return state;
 			}
