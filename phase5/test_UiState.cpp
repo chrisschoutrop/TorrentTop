@@ -66,6 +66,20 @@ BOOST_AUTO_TEST_CASE(test_ui_state_store_concurrent_update_snapshot)
 	UiStateStore store;
 	constexpr int kIterations = 2000;
 
+	// Seed a consistent initial state so every snapshot the reader sees
+	// (including one taken before any writer runs) satisfies the
+	// invariants asserted below.
+	{
+		UiState seed;
+		seed.torrent_name = "seed";
+		seed.state = "downloading";
+		seed.pieces_verified = 0;
+		seed.piece_count = static_cast<size_t>(kIterations);
+		seed.bytes_verified = 0;
+		seed.total_size = static_cast<uint64_t>(kIterations) * 10;
+		store.update(seed);
+	}
+
 	std::vector<std::thread> workers;
 
 	for (int t = 0; t < 4; ++t)
@@ -79,6 +93,8 @@ BOOST_AUTO_TEST_CASE(test_ui_state_store_concurrent_update_snapshot)
 				state.state = "downloading";
 				state.pieces_verified = static_cast<size_t>(i);
 				state.piece_count = static_cast<size_t>(kIterations);
+				state.bytes_verified = static_cast<uint64_t>(i) * 10;
+				state.total_size = static_cast<uint64_t>(kIterations) * 10;
 				store.update(state);
 			}
 		});
@@ -88,6 +104,10 @@ BOOST_AUTO_TEST_CASE(test_ui_state_store_concurrent_update_snapshot)
 	{
 		const UiState snapshot = store.snapshot();
 		BOOST_CHECK(snapshot.pieces_verified <= static_cast<size_t>(kIterations - 1));
+		// Every snapshot must be internally consistent: it must come from
+		// a single update(), not a torn mix of two writers' fields.
+		BOOST_CHECK_EQUAL(snapshot.bytes_verified, static_cast<uint64_t>(snapshot.pieces_verified) * 10);
+		BOOST_CHECK_EQUAL(snapshot.total_size, static_cast<uint64_t>(kIterations) * 10);
 	}
 
 	for (std::thread& worker : workers)
