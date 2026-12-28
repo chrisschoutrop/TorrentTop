@@ -1452,6 +1452,33 @@ class test_TrackerClient
 				BOOST_REQUIRE(out.results[i].error != nullptr); // DNS failure, isolated per tracker
 			}
 		}
+
+		static void test_announce_all_closed_ports_returns_bounded()
+		{
+			// Guards the implicit bound on the fan-out: with two URLs on
+			// closed loopback ports and short timeouts, announce_all()
+			// must return promptly (bounded by one request_timeout, not
+			// the sum over URLs) with both results carrying an error.
+			HttpTransport::Config http_config;
+			http_config.connect_timeout = std::chrono::milliseconds(200);
+			http_config.read_timeout = std::chrono::milliseconds(200);
+			http_config.request_timeout = std::chrono::milliseconds(1000);
+			const TrackerClient client{HttpTransport(http_config)};
+
+			AnnounceRequest req;
+			req.peer_id = {'T', 'T'};
+			req.port = 6881;
+
+			const auto start = std::chrono::steady_clock::now();
+			const MultiAnnounceResult out = client.announce_all({"http://127.0.0.1:1/announce", "http://127.0.0.1:2/announce"}, req);
+			const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+
+			BOOST_REQUIRE(out.results.size() == 2);
+			BOOST_REQUIRE(out.results[0].error != nullptr);
+			BOOST_REQUIRE(out.results[1].error != nullptr);
+			BOOST_REQUIRE(out.peers.empty());
+			BOOST_CHECK(elapsed < 5000);
+		}
 };
 
 
@@ -1633,6 +1660,11 @@ BOOST_AUTO_TEST_CASE(test_announce_all_deduplicates_duplicate_urls)
 BOOST_AUTO_TEST_CASE(test_announce_all_caps_distinct_tracker_count)
 {
 	test_TrackerClient::test_announce_all_caps_distinct_tracker_count();
+}
+
+BOOST_AUTO_TEST_CASE(test_announce_all_closed_ports_returns_bounded)
+{
+	test_TrackerClient::test_announce_all_closed_ports_returns_bounded();
 }
 #endif  // !FUZZER
 

@@ -591,6 +591,12 @@ class TrackerClient
 			std::vector<std::thread> pool;
 			pool.reserve(workers);
 
+			// Bound: each async_announce is bounded by
+			// HttpTransport::Config::request_timeout, and io.run() exits
+			// when all sessions have delivered (async_deliver cancels the
+			// resolver and timer, so no pending operation outlives its
+			// delivery). The join below is therefore bounded by one
+			// request_timeout, not the sum over URLs.
 			for (std::size_t t = 0; t < workers; ++t)
 			{
 				pool.emplace_back([&io]()
