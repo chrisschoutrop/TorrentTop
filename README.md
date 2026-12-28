@@ -46,6 +46,7 @@ File I/O for assembled pieces remains Phase 4.
 - ✅ TUI Layout design
 - ✅ Render loop
 - ✅ `torrenttop` CLI: `torrenttop <file.torrent> <output_dir> [--strategy rarest|sequential|random] [--seed N]`; keys `q` quit, `r` re-announce, `p` pause rendering; `Ctrl-C`/`SIGTERM` exit cleanly
+- ✅ `r` re-announces between runs only (it does not interrupt an in-flight download); `p` pauses rendering only (the worker continues); `Ctrl-C`/`SIGTERM` set a stop flag collected by a `sigwait()` thread (FTXUI's own handlers are blocked); the worker parks between runs until `r` or the tracker's `min_interval` elapses
 - ✅ Headless smoke test (`exp_tui_smoke`) driving the controller against a local tracker + mock peer
 
 ## Phase 6 (Networking 3)

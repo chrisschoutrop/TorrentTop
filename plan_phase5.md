@@ -196,3 +196,10 @@ Create `phase5/torrenttop.cpp`:
 - [ ] `phase5/exp_tui_smoke.cpp` passing in `check.sh` (Step 4)
 - [ ] `phase5/TuiApp.hpp` and `phase5/torrenttop.cpp` building in `check.sh` and manually smoke-tested (Step 5)
 - [ ] `README.md` updated; `bash check.sh` exit 0; hex codes unique (Step 6)
+
+## Design notes (deviations from the original plan, recorded 2026-12-27)
+
+- Signals are collected by a dedicated `sigwait()` thread (SIGINT/SIGTERM blocked via `pthread_sigmask`) that sets the stop flag and writes to a self-pipe to wake the UI, instead of async-signal-safe handlers. FTXUI installs its own handlers, so the signals must be blocked before the UI starts and collected out-of-band.
+- `DownloadSession` is created lazily on the first `run_once()` (`ensure_session()`), not in the `DownloadController` constructor, so a constructor failure surfaces as an `"error"` state instead of aborting startup.
+- Re-announcing after a completed download sends `event=completed` (tracked via `m_completed`); `event=stopped` is never sent.
+- The worker parks between runs until `r` is pressed or the tracker's `min_interval` (smallest positive interval from `announce_all()`) elapses, instead of re-announcing immediately.
