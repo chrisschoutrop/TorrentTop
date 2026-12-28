@@ -553,6 +553,34 @@ class test_DownloadController
 			BOOST_CHECK_EQUAL(peer.request_count(), static_cast < size_t > (0));
 		}
 
+		static void test_reannounce_after_complete_sends_completed()
+		{
+			TempDir dir("reannounce_completed");
+			const std::vector < std::byte > content = make_content(90000);
+
+			MockPeerConfig mock_cfg;
+			mock_cfg.pieces = split_pieces(content, 32768);
+			mock_peer peer(mock_cfg);
+
+			MultiTrackerServer server(http_response(tracker_response_for_peer(peer.port())));
+			const TorrentInfo info = build_torrent(content, 32768, "download.bin",
+			                                       "http://127.0.0.1:" + server.port() + "/announce");
+
+			UiStateStore store;
+			std::atomic < bool > stop_requested{false};
+			DownloadController controller(info, dir.path, make_config(), make_tracker(), store, stop_requested);
+
+			BOOST_CHECK_EQUAL(controller.run_once().state, "complete");
+			BOOST_CHECK_EQUAL(controller.run_once().state, "complete");
+
+			const std::vector < std::string > requests = server.requests();
+			BOOST_REQUIRE_EQUAL(requests.size(), static_cast < size_t > (2));
+			BOOST_CHECK(requests[0].find("event=started") != std::string::npos);
+			BOOST_CHECK(requests[0].find("event=completed") == std::string::npos);
+			BOOST_CHECK(requests[1].find("event=completed") != std::string::npos);
+			BOOST_CHECK(requests[1].find("event=started") == std::string::npos);
+		}
+
 		static void test_zero_peers_returned()
 		{
 			TempDir dir("zero_peers");
@@ -654,4 +682,9 @@ BOOST_AUTO_TEST_CASE(test_zero_peers_returned)
 BOOST_AUTO_TEST_CASE(test_stop_requested_pointer_mismatch)
 {
 	test_DownloadController::test_stop_requested_pointer_mismatch();
+}
+
+BOOST_AUTO_TEST_CASE(test_reannounce_after_complete_sends_completed)
+{
+	test_DownloadController::test_reannounce_after_complete_sends_completed();
 }

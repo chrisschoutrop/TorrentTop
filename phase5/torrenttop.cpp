@@ -293,6 +293,9 @@ int main(int argc, char* argv[])
 
 	// Worker loop: run_once() until stopped; between runs, wait for a
 	// re-announce request (polling so g_stop_requested is observed promptly).
+	// After any run_once() return -- "complete", "error", or "stopped" --
+	// the worker parks here until `r` is pressed or stop is requested;
+	// there is no automatic retry or interval-based re-announce.
 	std::thread worker([&controller, &reannounce_requested]()
 	{
 		while (!g_stop_requested.load())

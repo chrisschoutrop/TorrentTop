@@ -180,6 +180,7 @@ class DownloadController
 
 			if (m_session->is_complete())
 			{
+				m_completed = true;
 				state.state = "complete";
 				state.last_error.clear();
 			}
@@ -263,8 +264,9 @@ class DownloadController
 		}
 
 		// Fixed 20-byte peer id; no listening socket exists in Phase 5, so
-		// port = 0 and uploaded/downloaded are 0. "started" is sent on the
-		// first run; "stopped" is never sent (no socket to close).
+		// port = 0 and uploaded/downloaded are 0. "started" is sent until
+		// a run completes, then "completed" on re-announces (BEP-3);
+		// "stopped" is never sent (no socket to close).
 		AnnounceRequest make_announce_request() const
 		{
 			AnnounceRequest request;
@@ -285,7 +287,7 @@ class DownloadController
 			request.uploaded = 0;
 			request.downloaded = 0;
 			request.left = m_info.total_size;
-			request.event = AnnounceEvent::Started;
+			request.event = m_completed ? AnnounceEvent::Completed : AnnounceEvent::Started;
 			return request;
 		}
 
@@ -297,6 +299,7 @@ class DownloadController
 		std::atomic<bool>& m_stop_requested;
 		std::unique_ptr<DownloadSession> m_session;
 		std::atomic<bool> m_running{false};
+		bool m_completed = false;
 };
 
 #endif // DOWNLOAD_CONTROLLER_HPP
