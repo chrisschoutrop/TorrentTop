@@ -128,6 +128,12 @@ class DownloadController
 			try
 			{
 				ensure_session();
+				// Re-scan on every run: the output directory may have been
+				// modified externally between runs (e.g. a piece deleted),
+				// and the reused session's `have` bitfield would otherwise
+				// stay stale. scan_existing() never throws on missing or
+				// corrupt files.
+				m_session->scan_existing();
 				m_session->download_from_peers(result.peers);
 			}
 			catch (const std::exception& e)

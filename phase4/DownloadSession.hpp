@@ -68,10 +68,24 @@ class DownloadSession
 		}
 
 		// Re-scans the output directory and updates `have` from the
-		// pieces whose on-disk bytes hash to the expected SHA-1.
+		// pieces whose on-disk bytes hash to the expected SHA-1. Pieces
+		// that dropped out of `have` (e.g. damaged on disk between runs)
+		// have their assembler state reset: a previously verified piece
+		// is marked released, and add_block() would reject any re-fetch
+		// of it as Duplicate.
 		BitField scan_existing()
 		{
 			m_have = m_writer.scan_existing();
+
+			for (size_t i = 0; i < m_info.piece_count(); ++i)
+			{
+				if (!m_have.get_bit(i))
+				{
+					m_assembler.reset_piece(i);
+				}
+			}
+
+			m_picker.reset_in_flight();
 			return m_have;
 		}
 
