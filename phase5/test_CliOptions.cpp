@@ -1,0 +1,134 @@
+#include "CliOptions.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#define BOOST_TEST_MODULE test_CliOptions
+#include <boost/test/unit_test.hpp>
+
+namespace
+{
+// Builds an argv array from string literals and runs parse_cli on it.
+bool parse_args(const std::vector<std::string>& args, CliOptions& options)
+{
+	std::vector<char*> argv(args.size());
+	std::transform(args.begin(), args.end(), argv.begin(),
+	               [](const std::string & arg)
+	{
+		return const_cast<char*>(arg.c_str());
+	});
+
+	return parse_cli(static_cast<int>(argv.size()), argv.data(), options);
+}
+}
+
+BOOST_AUTO_TEST_CASE(test_missing_positionals)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent"}, options));
+}
+
+BOOST_AUTO_TEST_CASE(test_positionals_only)
+{
+	CliOptions options;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out"}, options));
+	BOOST_CHECK_EQUAL(options.torrent_path, "file.torrent");
+	BOOST_CHECK_EQUAL(options.output_dir, "out");
+	BOOST_CHECK(options.strategy == PiecePicker::Strategy::RarestFirst);
+	BOOST_CHECK_EQUAL(options.seed, static_cast<uint64_t>(0));
+}
+
+BOOST_AUTO_TEST_CASE(test_unknown_option)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--bogus"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--strategy=random"}, options));
+}
+
+BOOST_AUTO_TEST_CASE(test_duplicate_strategy)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--strategy", "random", "--strategy", "rarest"}, options));
+}
+
+BOOST_AUTO_TEST_CASE(test_duplicate_seed)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--seed", "1", "--seed", "2"}, options));
+}
+
+BOOST_AUTO_TEST_CASE(test_missing_option_value)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--strategy"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--seed"}, options));
+}
+
+BOOST_AUTO_TEST_CASE(test_invalid_strategy)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--strategy", "bogus"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--strategy", "Rarest"}, options));
+}
+
+BOOST_AUTO_TEST_CASE(test_seed_negative)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--seed", "-1"}, options));
+}
+
+BOOST_AUTO_TEST_CASE(test_seed_trailing_junk)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--seed", "12x"}, options));
+}
+
+BOOST_AUTO_TEST_CASE(test_seed_overflow)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--seed", "99999999999999999999999"}, options));
+}
+
+BOOST_AUTO_TEST_CASE(test_seed_value)
+{
+	CliOptions options;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--seed", "42"}, options));
+	BOOST_CHECK_EQUAL(options.seed, static_cast<uint64_t>(42));
+}
+
+BOOST_AUTO_TEST_CASE(test_options_either_order)
+{
+	CliOptions first;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--strategy", "sequential", "--seed", "7"}, first));
+	BOOST_CHECK(first.strategy == PiecePicker::Strategy::Sequential);
+	BOOST_CHECK_EQUAL(first.seed, static_cast<uint64_t>(7));
+
+	CliOptions second;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--seed", "7", "--strategy", "sequential"}, second));
+	BOOST_CHECK(second.strategy == PiecePicker::Strategy::Sequential);
+	BOOST_CHECK_EQUAL(second.seed, static_cast<uint64_t>(7));
+}
+
+BOOST_AUTO_TEST_CASE(test_third_positional)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "extra"}, options));
+}
+
+BOOST_AUTO_TEST_CASE(test_strategy_mappings)
+{
+	CliOptions rarest;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--strategy", "rarest"}, rarest));
+	BOOST_CHECK(rarest.strategy == PiecePicker::Strategy::RarestFirst);
+
+	CliOptions sequential;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--strategy", "sequential"}, sequential));
+	BOOST_CHECK(sequential.strategy == PiecePicker::Strategy::Sequential);
+
+	CliOptions random;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--strategy", "random"}, random));
+	BOOST_CHECK(random.strategy == PiecePicker::Strategy::Random);
+}

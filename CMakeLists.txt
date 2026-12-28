@@ -61,7 +61,7 @@ else()
     endif()
 endif()
 
-# The 21 regular executables — target names must stay identical to the old binaries.
+# The 22 regular executables — target names must stay identical to the old binaries.
 add_executable(test_BencodeParser phase1/test_BencodeParser.cpp)
 add_executable(exp_sha_hash phase1/exp_sha_hash.cpp)
 add_executable(exp_read_torrent phase1/exp_read_torrent.cpp)
@@ -82,6 +82,7 @@ add_executable(exp_download phase4/exp_download.cpp)
 add_executable(test_UiState phase5/test_UiState.cpp)
 add_executable(test_DownloadController phase5/test_DownloadController.cpp)
 add_executable(test_TuiApp phase5/test_TuiApp.cpp)
+add_executable(test_CliOptions phase5/test_CliOptions.cpp)
 add_executable(exp_tui_smoke phase5/exp_tui_smoke.cpp)
 add_executable(torrenttop phase5/torrenttop.cpp)
 
@@ -106,6 +107,7 @@ set(TORRENTTOP_TARGETS
     test_UiState
     test_DownloadController
     test_TuiApp
+    test_CliOptions
     exp_tui_smoke
     torrenttop
 )
@@ -121,7 +123,7 @@ foreach(t IN LISTS TORRENTTOP_TARGETS)
     target_link_libraries(${t} PRIVATE ${TORRENTTOP_BOOST_TARGET})
 endforeach()
 
-# Boost.Test (linked framework) for the 13 unit-test executables only. The fuzzer
+# Boost.Test (linked framework) for the 14 unit-test executables only. The fuzzer
 # target must NOT link it: its build is guarded by -DFUZZER=1 and provides no main().
 target_link_libraries(test_BencodeParser PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_HttpTransport PRIVATE Boost::unit_test_framework)
@@ -136,6 +138,7 @@ target_link_libraries(test_DownloadSession PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_UiState PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_DownloadController PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_TuiApp PRIVATE Boost::unit_test_framework)
+target_link_libraries(test_CliOptions PRIVATE Boost::unit_test_framework)
 
 # FTXUI for the terminal shell only (plan_phase5.md, Step 5); test_TuiApp
 # includes TuiApp.hpp and needs the same libraries.
@@ -170,6 +173,8 @@ add_test(NAME test_DownloadController COMMAND test_DownloadController)
 set_tests_properties(test_DownloadController PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase5)
 add_test(NAME test_TuiApp COMMAND test_TuiApp)
 set_tests_properties(test_TuiApp PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase5)
+add_test(NAME test_CliOptions COMMAND test_CliOptions)
+set_tests_properties(test_CliOptions PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase5)
 
 # libFuzzer target: separate sanitizer set, must NOT inherit the ASan/UBSan flags above.
 if(TORRENTTOP_BUILD_FUZZERS)

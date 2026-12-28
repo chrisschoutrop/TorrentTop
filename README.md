@@ -59,7 +59,7 @@ Requires GCC or Clang, CMake ≥ 3.28, FTXUI and Boost (the unit tests use [Boos
 ```sh
 cmake -S . -B build
 cmake --build build -j
-ctest --test-dir build   # runs the 13 test_* executables from their phase dirs
+ctest --test-dir build   # runs the 14 test_* executables from their phase dirs
 ```
 
 Binaries land in `build/bin`; run them from their phase dir (`exp_read_torrent` reads a relative `.torrent` path). The full gate is `bash check.sh`. Fuzzing: `bash phase1/fuzzer_run.sh` (Clang, libFuzzer; extra args like `-max_total_time=30` are passed through).
@@ -71,3 +71,4 @@ Manual smoke test for the TUI (requires a TTY and a `.torrent` with a reachable 
 ```
 
 Confirm progress advances, terminal resize works, and `q` / `Ctrl-C` exits cleanly. The headless equivalent (`exp_tui_smoke`) runs in `bash check.sh`.
+

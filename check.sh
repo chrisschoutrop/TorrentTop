@@ -128,6 +128,10 @@ if ! timeout 120s bash -c "cd phase5 && ../build/bin/test_TuiApp"; then
     echo "ERROR in test_TuiApp" >&2
     exit 1
 fi
+if ! timeout 120s bash -c "cd phase5 && ../build/bin/test_CliOptions"; then
+    echo "ERROR in test_CliOptions" >&2
+    exit 1
+fi
 if ! timeout 120s bash -c "cd phase5 && ../build/bin/exp_tui_smoke"; then
     echo "ERROR in exp_tui_smoke" >&2
     exit 1
