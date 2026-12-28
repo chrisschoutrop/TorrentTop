@@ -572,6 +572,43 @@ class test_DownloadController
 			BOOST_CHECK_EQUAL(final_state.state, "error");
 			BOOST_CHECK(!final_state.last_error.empty());
 		}
+
+		static void test_stop_requested_pointer_mismatch()
+		{
+			TempDir dir("stop_pointer_mismatch");
+			const std::vector < std::byte > content = make_content(90000);
+
+			MockPeerConfig mock_cfg;
+			mock_cfg.pieces = split_pieces(content, 32768);
+			mock_peer peer(mock_cfg);
+
+			local_test_server server(http_response(tracker_response_for_peer(peer.port())));
+			const TorrentInfo info = build_torrent(content, 32768, "download.bin",
+			                                       "http://127.0.0.1:" + server.port() + "/announce");
+
+			// The config points at a different flag, set to true, while
+			// the constructor's authoritative flag is false. ensure_session()
+			// must reset the config pointer to the constructor flag, so the
+			// session downloads normally instead of stopping on the stray
+			// flag (which run_once()'s stop/error mapping would not see).
+			std::atomic < bool > other_flag{true};
+			DownloadConfig config = make_config();
+			config.stop_requested = &other_flag;
+
+			UiStateStore store;
+			std::atomic < bool > stop_requested{false};
+			DownloadController controller(info, dir.path, config, make_tracker(), store, stop_requested);
+
+			const UiState final_state = controller.run_once();
+
+			BOOST_CHECK_EQUAL(final_state.state, "complete");
+			BOOST_CHECK_EQUAL(final_state.pieces_verified, static_cast < size_t > (3));
+			BOOST_CHECK_EQUAL(final_state.bytes_verified, static_cast < uint64_t > (90000));
+			BOOST_CHECK(peer.request_count() > static_cast < size_t > (0));
+
+			const std::vector < std::byte > on_disk = read_file(dir.path / "download.bin");
+			BOOST_CHECK(std::equal(on_disk.begin(), on_disk.end(), content.begin()));
+		}
 };
 
 BOOST_AUTO_TEST_CASE(test_success_path)
@@ -612,4 +649,9 @@ BOOST_AUTO_TEST_CASE(test_session_constructor_throw_returns_error)
 BOOST_AUTO_TEST_CASE(test_zero_peers_returned)
 {
 	test_DownloadController::test_zero_peers_returned();
+}
+
+BOOST_AUTO_TEST_CASE(test_stop_requested_pointer_mismatch)
+{
+	test_DownloadController::test_stop_requested_pointer_mismatch();
 }

@@ -24,6 +24,13 @@
 // resume scan in the session constructor never blocks UI startup); holds
 // references to the UiStateStore and the caller's stop flag. The controller
 // must outlive the worker thread that calls run_once().
+//
+// The DownloadConfig passed to the constructor is not used verbatim:
+// config.on_progress is always replaced by the controller's store sink,
+// and config.stop_requested, when non-null, must point at the same
+// std::atomic<bool> passed as the constructor's stop_requested argument
+// (ensure_session() resets it to that flag if it differs, since
+// run_once()'s stop/error mapping depends on it).
 class DownloadController
 {
 	public:
@@ -215,10 +222,11 @@ class DownloadController
 				m_store.update(state);
 			};
 
-			if (config.stop_requested == nullptr)
-			{
-				config.stop_requested = &m_stop_requested;
-			}
+			// The constructor's stop_requested argument is authoritative:
+			// run_once()'s stop/error mapping checks m_stop_requested, so
+			// a caller-supplied pointer to a different flag would make
+			// the two disagree. Always point the session at that flag.
+			config.stop_requested = &m_stop_requested;
 
 			m_session = std::make_unique<DownloadSession>(m_info, m_output_root, config);
 		}
