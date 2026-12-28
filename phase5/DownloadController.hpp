@@ -51,6 +51,16 @@ class DownloadController
 			m_store.update(initial);
 		}
 
+		// Smallest positive interval (seconds) reported by the most
+		// recent announce_all(), or 0 if no announce has succeeded yet
+		// or no tracker reported a positive interval. The worker loop
+		// uses it to schedule the next re-announce; 0 means "no
+		// scheduling, `r` only".
+		int64_t last_min_interval() const
+		{
+			return m_last_min_interval;
+		}
+
 		// Announces to every tracker URL, then downloads from the returned
 		// peers. Updates the store at each transition and returns the final
 		// state. A call while another run_once() is in flight returns the
@@ -104,6 +114,11 @@ class DownloadController
 				m_store.update(state);
 				return state;
 			}
+
+			// Record the tracker's scheduling hint even when this run
+			// goes on to fail below (failure reason, no peers): the
+			// worker loop uses it to time the next re-announce.
+			m_last_min_interval = result.min_interval;
 
 			// A failure reason is a tracker-level error, not an exception.
 			const auto failure_it = std::find_if(result.results.begin(), result.results.end(),
@@ -300,6 +315,7 @@ class DownloadController
 		std::unique_ptr<DownloadSession> m_session;
 		std::atomic<bool> m_running{false};
 		bool m_completed = false;
+		int64_t m_last_min_interval = 0;
 };
 
 #endif // DOWNLOAD_CONTROLLER_HPP

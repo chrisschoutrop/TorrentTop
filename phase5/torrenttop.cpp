@@ -292,10 +292,13 @@ int main(int argc, char* argv[])
 	                              TrackerClient(HttpTransport(http_config)), store, g_stop_requested);
 
 	// Worker loop: run_once() until stopped; between runs, wait for a
-	// re-announce request (polling so g_stop_requested is observed promptly).
-	// After any run_once() return -- "complete", "error", or "stopped" --
-	// the worker parks here until `r` is pressed or stop is requested;
-	// there is no automatic retry or interval-based re-announce.
+	// re-announce request or the tracker's min_interval to elapse
+	// (polling so g_stop_requested is observed promptly). After any
+	// run_once() return -- "complete", "error", or "stopped" -- the
+	// worker parks here until `r` is pressed, stop is requested, or
+	// last_min_interval() seconds elapse (if > 0); min_interval == 0
+	// means "no scheduling; `r` only". On timeout the flag is cleared
+	// and the loop re-announces.
 	std::thread worker([&controller, &reannounce_requested]()
 	{
 		while (!g_stop_requested.load())
@@ -307,7 +310,12 @@ int main(int argc, char* argv[])
 				break;
 			}
 
-			while (!reannounce_requested.load() && !g_stop_requested.load())
+			const int64_t interval = controller.last_min_interval();
+			const auto deadline = std::chrono::steady_clock::now() +
+			                      std::chrono::seconds(interval);
+
+			while (!reannounce_requested.load() && !g_stop_requested.load() &&
+			        (interval <= 0 || std::chrono::steady_clock::now() < deadline))
 			{
 				std::this_thread::sleep_for(std::chrono::milliseconds(100));
 			}

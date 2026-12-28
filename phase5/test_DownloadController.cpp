@@ -581,6 +581,38 @@ class test_DownloadController
 			BOOST_CHECK(requests[1].find("event=started") == std::string::npos);
 		}
 
+		static void test_last_min_interval_recorded()
+		{
+			TempDir dir("min_interval");
+			const std::vector < std::byte > content = make_content(1000);
+
+			MockPeerConfig mock_cfg;
+			mock_cfg.pieces = split_pieces(content, 512);
+			mock_peer peer(mock_cfg);
+
+			// Same shape as tracker_response_for_peer(), but with
+			// interval=1800 instead of 3600.
+			std::string body = "d8:intervali1800e5:peers6:";
+			const char peers_bytes[] = {static_cast < char > (0x7f), static_cast < char>(0x00), static_cast < char > (0x00),
+			                            static_cast < char > (0x01), static_cast < char>((peer.port() >> 8) & 0xff),
+			                            static_cast < char > (peer.port() & 0xff)
+			                           };
+			body.append(peers_bytes, sizeof(peers_bytes));
+			body += "e";
+
+			local_test_server server(http_response(body));
+			const TorrentInfo info = build_torrent(content, 512, "download.bin",
+			                                       "http://127.0.0.1:" + server.port() + "/announce");
+
+			UiStateStore store;
+			std::atomic < bool > stop_requested{false};
+			DownloadController controller(info, dir.path, make_config(), make_tracker(), store, stop_requested);
+
+			BOOST_CHECK_EQUAL(controller.last_min_interval(), static_cast < int64_t > (0));
+			BOOST_CHECK_EQUAL(controller.run_once().state, "complete");
+			BOOST_CHECK_EQUAL(controller.last_min_interval(), static_cast < int64_t > (1800));
+		}
+
 		static void test_zero_peers_returned()
 		{
 			TempDir dir("zero_peers");
@@ -682,6 +714,11 @@ BOOST_AUTO_TEST_CASE(test_zero_peers_returned)
 BOOST_AUTO_TEST_CASE(test_stop_requested_pointer_mismatch)
 {
 	test_DownloadController::test_stop_requested_pointer_mismatch();
+}
+
+BOOST_AUTO_TEST_CASE(test_last_min_interval_recorded)
+{
+	test_DownloadController::test_last_min_interval_recorded();
 }
 
 BOOST_AUTO_TEST_CASE(test_reannounce_after_complete_sends_completed)
