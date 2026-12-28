@@ -25,11 +25,13 @@ constexpr char kInfoHash[] = "%9b%52%12%19%bc%48%55%01%40%a6%66%f7%4a%29%04%8e%d
 
 std::string build_request(const std::string& host)
 {
+	// left= is the current Arch torrent size; keep in sync with
+	// phase3/test_TorrentInfo.cpp (total_size ground truth).
 	const std::string query =
 	    std::string("info_hash=") + kInfoHash +
 	    "&peer_id=-TT0001-000000000001" +
 	    "&port=6881" +
-	    "&uploaded=0&downloaded=0&left=5368709120" +
+	    "&uploaded=0&downloaded=0&left=1640497152" +
 	    "&compact=1&event=started";
 
 	return "GET /announce?" + query + " HTTP/1.1\r\n" +
