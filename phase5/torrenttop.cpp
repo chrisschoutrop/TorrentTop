@@ -286,6 +286,8 @@ int main(int argc, char* argv[])
 	config.peer_config.overall_timeout = std::chrono::seconds(30);
 
 	HttpTransport::Config http_config;
+	http_config.connect_timeout = std::chrono::milliseconds(2000);
+	http_config.read_timeout = std::chrono::milliseconds(5000);
 	http_config.request_timeout = std::chrono::seconds(10);
 
 	DownloadController controller(info, fs::path(options.output_dir), config,
@@ -361,9 +363,11 @@ int main(int argc, char* argv[])
 	}
 
 	// The join is bounded by the timeouts above (10s tracker request,
-	// 2s peer operation, 30s peer overall). SIGINT/SIGTERM stay blocked
-	// and are still collected by the sigwait thread, so a signal during
-	// the join still sets the flag.
+	// 2s peer operation, 30s peer overall). announce_all() fans out
+	// concurrently (up to 4 workers), so the announce phase is bounded
+	// by one request_timeout, not the sum over trackers. SIGINT/SIGTERM
+	// stay blocked and are still collected by the sigwait thread, so a
+	// signal during the join still sets the flag.
 	if (worker.joinable())
 	{
 		worker.join();

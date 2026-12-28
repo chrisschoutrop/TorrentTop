@@ -28,6 +28,10 @@ find_package(Boost REQUIRED COMPONENTS unit_test_framework)
 # ftxui::component. The config sets no INTERFACE_INCLUDE_DIRECTORIES —
 # headers live in the default /usr/include, so no SYSTEM marking is
 # needed or possible (plan_phase5.md, Step 5).
+# Verified 2026-12-28: `dpkg -l libftxui-dev` reports 5.0.0-2build1
+# (amd64); `ls /usr/lib/*/cmake/ftxui/` lists ftxui-config.cmake,
+# ftxui-config-version.cmake, ftxui-targets.cmake and
+# ftxui-targets-release.cmake.
 find_package(ftxui REQUIRED)
 
 # Fallback for CMake versions whose find module lacks the Boost::headers target:
