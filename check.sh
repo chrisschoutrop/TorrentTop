@@ -22,9 +22,10 @@ if (( ${#forbidden_files[@]} > 0 )); then
 fi
 echo "OK: No .c or .h files found."
 
-echo "=== Running astyle on .cpp and .hpp files ==="
+echo "=== Checking formatting with astyle on .cpp and .hpp files ==="
+# --dry-run --error-on-changes: check only, fail on unformatted files instead of fixing them silently.
 # Note: Adjust astyle flags (or add --options=your_astylerc) as needed
-find_files -name "*.cpp" -o -name "*.hpp" | xargs -0 -r astyle $ASTYLE_SETTINGS
+find_files -name "*.cpp" -o -name "*.hpp" | xargs -0 -r astyle --dry-run --error-on-changes $ASTYLE_SETTINGS
 
 echo "=== Running cppcheck on .cpp and .hpp files ==="
 # --error-exitcode=1 ensures the script fails if cppcheck finds an issue
