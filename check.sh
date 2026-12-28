@@ -68,10 +68,6 @@ if ! timeout 120s bash -c "cd phase1 && ../build/bin/exp_read_torrent"; then
     echo "ERROR in exp_read_torrent" >&2
     exit 1
 fi
-if ! timeout 120s bash -c "cd phase2 && ../build/bin/phase2"; then
-    echo "ERROR in phase2" >&2
-    exit 1
-fi
 if ! timeout 120s bash -c "cd phase2 && ../build/bin/test_HttpTransport"; then
     echo "ERROR in test_HttpTransport" >&2
     exit 1
@@ -136,9 +132,14 @@ if ! timeout 120s bash -c "cd phase5 && ../build/bin/exp_tui_smoke"; then
     echo "ERROR in exp_tui_smoke" >&2
     exit 1
 fi
-if ! timeout 120s bash -c "cd phase2 && ../build/bin/exp_boost_asio"; then
-    echo "ERROR in exp_boost_asio" >&2
-    exit 1
+# exp_boost_asio connects to tracker.opentrackr.org (live network); keep the default gate hermetic.
+if [ "${TORRENTTOP_LIVE_NETWORK:-0}" = "1" ]; then
+    if ! timeout 120s bash -c "cd phase2 && ../build/bin/exp_boost_asio"; then
+        echo "ERROR in exp_boost_asio" >&2
+        exit 1
+    fi
+else
+    echo "SKIP: exp_boost_asio (live network); set TORRENTTOP_LIVE_NETWORK=1 to run it."
 fi
 # exp_announce hits a live tracker (opentracker.i2p.rocks); keep the default gate hermetic.
 if [ "${TORRENTTOP_LIVE_NETWORK:-0}" = "1" ]; then

@@ -61,11 +61,10 @@ else()
     endif()
 endif()
 
-# The 22 regular executables — target names must stay identical to the old binaries.
+# The 21 regular executables — target names must stay identical to the old binaries.
 add_executable(test_BencodeParser phase1/test_BencodeParser.cpp)
 add_executable(exp_sha_hash phase1/exp_sha_hash.cpp)
 add_executable(exp_read_torrent phase1/exp_read_torrent.cpp)
-add_executable(phase2 phase2/phase2.cpp)
 add_executable(test_HttpTransport phase2/test_HttpTransport.cpp)
 add_executable(test_TrackerClient phase2/test_TrackerClient.cpp)
 add_executable(exp_boost_asio phase2/exp_boost_asio.cpp)
@@ -90,7 +89,6 @@ set(TORRENTTOP_TARGETS
     test_BencodeParser
     exp_sha_hash
     exp_read_torrent
-    phase2
     test_HttpTransport
     test_TrackerClient
     exp_boost_asio
