@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -131,4 +134,45 @@ BOOST_AUTO_TEST_CASE(test_strategy_mappings)
 	CliOptions random;
 	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--strategy", "random"}, random));
 	BOOST_CHECK(random.strategy == PiecePicker::Strategy::Random);
+}
+
+BOOST_AUTO_TEST_CASE(test_read_file_bytes_round_trip)
+{
+	const std::filesystem::path path = std::filesystem::temp_directory_path() / "torrenttop_clioptions_small.torrent";
+	{
+		std::ofstream output(path, std::ios::out | std::ios::binary);
+		BOOST_REQUIRE(output.good());
+		output.write("d8:announce3:foo4:infoe", 23);
+		BOOST_REQUIRE(output.good());
+	}
+
+	const std::vector<std::byte> bytes = read_file_bytes(path.string());
+	BOOST_REQUIRE_EQUAL(bytes.size(), static_cast<size_t>(23));
+	BOOST_CHECK_EQUAL(static_cast<char>(bytes[0]), 'd');
+	BOOST_CHECK_EQUAL(static_cast<char>(bytes[22]), 'e');
+
+	std::error_code ec;
+	std::filesystem::remove(path, ec);
+}
+
+BOOST_AUTO_TEST_CASE(test_read_file_bytes_rejects_oversized)
+{
+	const std::filesystem::path path = std::filesystem::temp_directory_path() / "torrenttop_clioptions_large.torrent";
+	{
+		std::ofstream output(path, std::ios::out | std::ios::binary);
+		BOOST_REQUIRE(output.good());
+		const std::string chunk(1024 * 1024, 'x');
+
+		for (int i = 0; i < 17; ++i)
+		{
+			output.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+		}
+
+		BOOST_REQUIRE(output.good());
+	}
+
+	BOOST_CHECK_THROW(read_file_bytes(path.string()), std::runtime_error);
+
+	std::error_code ec;
+	std::filesystem::remove(path, ec);
 }

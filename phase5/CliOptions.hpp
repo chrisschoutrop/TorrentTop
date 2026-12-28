@@ -2,9 +2,13 @@
 #define CLI_OPTIONS_HPP
 
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "../phase4/PiecePicker.hpp"
 
@@ -124,6 +128,43 @@ inline bool parse_cli(int argc, char* argv[], CliOptions& options)
 	}
 
 	return true;
+}
+
+// Reads a whole torrent file into memory. Real torrents are < 1 MB, so
+// refuse anything over 16 MiB before allocating: a malicious or
+// accidental multi-GB file must not be fully loaded before parsing.
+inline std::vector<std::byte> read_file_bytes(const std::string& path)
+{
+	std::error_code ec;
+	const uintmax_t size = std::filesystem::file_size(path, ec);
+
+	if (ec || size > static_cast<uintmax_t>(16 * 1024 * 1024))
+	{
+		throw std::runtime_error("#e7f1a2: torrent file too large or unreadable: " + path);
+	}
+
+	std::ifstream input(path, std::ios::in | std::ios::binary);
+
+	if (!input)
+	{
+		throw std::runtime_error("#c1d2e3: cannot open torrent file: " + path);
+	}
+
+	std::vector<char> chars{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+
+	if (input.bad())
+	{
+		throw std::runtime_error("#d2e3f4: failed reading torrent file: " + path);
+	}
+
+	std::vector<std::byte> bytes(chars.size());
+
+	for (size_t i = 0; i < chars.size(); ++i)
+	{
+		bytes[i] = static_cast<std::byte>(chars[i]);
+	}
+
+	return bytes;
 }
 
 #endif

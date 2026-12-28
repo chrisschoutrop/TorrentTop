@@ -72,33 +72,7 @@ void signal_wait_thread(int pipe_write)
 	}
 }
 
-
-std::vector<std::byte> read_file_bytes(const std::string& path)
-{
-	std::ifstream input(path, std::ios::in | std::ios::binary);
-
-	if (!input)
-	{
-		throw std::runtime_error("#c1d2e3: cannot open torrent file: " + path);
-	}
-
-	std::vector<char> chars{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
-
-	if (input.bad())
-	{
-		throw std::runtime_error("#d2e3f4: failed reading torrent file: " + path);
-	}
-
-	std::vector<std::byte> bytes(chars.size());
-
-	for (size_t i = 0; i < chars.size(); ++i)
-	{
-		bytes[i] = static_cast<std::byte>(chars[i]);
-	}
-
-	return bytes;
-}
-}
+} // namespace
 
 int main(int argc, char* argv[])
 {
