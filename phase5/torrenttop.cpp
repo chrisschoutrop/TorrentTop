@@ -307,10 +307,40 @@ int main(int argc, char* argv[])
 	});
 
 	// UI thread (this thread): run() returns when `q` is pressed or the
-	// stop flag is observed on a refresh tick.
+	// stop flag is observed on a refresh tick. `app` is declared before
+	// `worker` is joined below, so its destructor (which closes the
+	// signal pipe) runs only after the sigwait thread has been woken
+	// and joined.
 	TuiApp app(store, g_stop_requested, reannounce_requested);
 	app.set_signal_pipe(signal_pipe);
-	app.run();
+
+	try
+	{
+		app.run();
+	}
+	catch (const std::exception& e)
+	{
+		// A FTXUI construction failure must not leave a detached worker
+		// writing to the store: set the stop flag, join the worker, and
+		// report the error. The sigwait thread is woken and joined below
+		// as usual; `app`'s destructor closes the pipe on scope exit.
+		std::cerr << "torrenttop: " << e.what() << '\n';
+		g_stop_requested.store(true);
+
+		if (worker.joinable())
+		{
+			worker.join();
+		}
+
+		(void)::pthread_kill(signal_waiter.native_handle(), SIGTERM);
+
+		if (signal_waiter.joinable())
+		{
+			signal_waiter.join();
+		}
+
+		return 1;
+	}
 
 	// The join is bounded by the timeouts above (10s tracker request,
 	// 2s peer operation, 30s peer overall). SIGINT/SIGTERM stay blocked
@@ -333,9 +363,7 @@ int main(int argc, char* argv[])
 		signal_waiter.join();
 	}
 
-	::close(signal_pipe[0]);
-	::close(signal_pipe[1]);
-	g_signal_pipe_write = -1;
-
+	// The signal pipe is owned by `app` (see TuiApp::~TuiApp); it is
+	// closed when `app` goes out of scope.
 	return 0;
 }

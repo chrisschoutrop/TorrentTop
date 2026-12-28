@@ -32,6 +32,23 @@ class TuiApp
 		{
 		}
 
+		// TuiApp owns the pipe once set_signal_pipe() is called: the
+		// destructor closes both ends. The caller must not close them.
+		~TuiApp()
+		{
+			if (m_signal_pipe[0] >= 0)
+			{
+				::close(m_signal_pipe[0]);
+				m_signal_pipe[0] = -1;
+			}
+
+			if (m_signal_pipe[1] >= 0)
+			{
+				::close(m_signal_pipe[1]);
+				m_signal_pipe[1] = -1;
+			}
+		}
+
 		// Supplies the self-pipe created by torrenttop.cpp. Must be called
 		// before run(); the signal thread reads m_signal_pipe[0]. If not
 		// called, run() omits the signal-drain thread and relies on the
