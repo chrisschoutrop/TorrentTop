@@ -192,13 +192,6 @@ class PeerConnection
 
 		void connect(const std::string& ip, uint16_t port)
 		{
-			m_deadline = std::chrono::steady_clock::time_point::max();
-
-			if (m_config.overall_timeout.count() > 0)
-			{
-				m_deadline = std::chrono::steady_clock::now() + m_config.overall_timeout;
-			}
-
 			boost::system::error_code ec;
 			const boost::asio::ip::address addr = boost::asio::ip::make_address(ip, ec);
 
@@ -217,7 +210,20 @@ class PeerConnection
 				throw std::invalid_argument("#2d5e8f: refusing self-connect to local listen address");
 			}
 
+			// close() resets m_deadline, so it must run before the
+			// deadline is armed below.
 			close();
+
+			// Arm the overall deadline only once the checks above have
+			// passed, so a rejected connect() leaves no stale deadline
+			// behind for a later handshake()/receive_message().
+			m_deadline = std::chrono::steady_clock::time_point::max();
+
+			if (m_config.overall_timeout.count() > 0)
+			{
+				m_deadline = std::chrono::steady_clock::now() + m_config.overall_timeout;
+			}
+
 			const boost::asio::ip::tcp::endpoint endpoint(addr, port);
 			connect_with_timeout(endpoint);
 		}
@@ -345,6 +351,8 @@ class PeerConnection
 				boost::system::error_code ec;
 				m_socket.close(ec);
 			}
+
+			m_deadline = std::chrono::steady_clock::time_point::max();
 		}
 
 	private:
@@ -428,13 +436,15 @@ class PeerConnection
 			// code if the overall deadline is the one that passed.
 			auto throw_timeout = [&]()
 			{
-				close();
-
 				// operation_deadline() returns m_deadline when the overall
 				// deadline is the binding constraint, so waiting on that
 				// deadline means its expiry is an overall-deadline expiry --
 				// even if poll() returned a fraction of a millisecond early.
-				if (m_deadline != std::chrono::steady_clock::time_point::max() && deadline == m_deadline)
+				// Decide before close(): close() resets m_deadline.
+				const bool overall_expired = m_deadline != std::chrono::steady_clock::time_point::max() && deadline == m_deadline;
+				close();
+
+				if (overall_expired)
 				{
 					throw std::runtime_error("#7e702b: peer connection overall deadline exceeded");
 				}

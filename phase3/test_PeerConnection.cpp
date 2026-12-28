@@ -350,6 +350,29 @@ class test_PeerConnection
 			BOOST_CHECK(args.block[0] != expected_piece[0]);
 			BOOST_CHECK(args.block[1] == expected_piece[1]);
 		}
+
+		static void test_failed_connect_leaves_no_stale_deadline()
+		{
+			const std::array<std::byte, 20> info_hash = make_info_hash();
+
+			MockPeerConfig mcfg;
+			mcfg.handshake = MockPeerConfig::HandshakeMode::Valid;
+			mcfg.piece_length = 64;
+			mcfg.pieces.push_back(make_piece(64, 2));
+			mock_peer server(mcfg);
+
+			PeerConfig cfg;
+			cfg.allow_private_peers = true;
+			PeerConnection conn(cfg);
+
+			// Rejected before any socket work: must not arm m_deadline.
+			expect_throw_code([&] { conn.connect("not-an-ip", 6881); }, "3c6f9a");
+
+			// The same object must still connect and handshake cleanly.
+			conn.connect("127.0.0.1", server.port());
+			conn.handshake(info_hash);
+			BOOST_CHECK_EQUAL(conn.remote_peer_id(), make_peer_id());
+		}
 };
 
 BOOST_AUTO_TEST_CASE(test_security_checks)
@@ -380,4 +403,9 @@ BOOST_AUTO_TEST_CASE(test_choke_then_unchoke)
 BOOST_AUTO_TEST_CASE(test_corrupt_piece_index)
 {
 	test_PeerConnection::test_corrupt_piece_index();
+}
+
+BOOST_AUTO_TEST_CASE(test_failed_connect_leaves_no_stale_deadline)
+{
+	test_PeerConnection::test_failed_connect_leaves_no_stale_deadline();
 }
