@@ -698,6 +698,99 @@ class test_DownloadController
 			const std::vector < std::byte > on_disk = read_file(dir.path / "download.bin");
 			BOOST_CHECK(std::equal(on_disk.begin(), on_disk.end(), content.begin()));
 		}
+
+		static void test_run_once_while_running_returns_snapshot()
+		{
+			TempDir dir("running_guard");
+			const std::vector < std::byte > content = make_content(90000);
+
+			// Silent peer: accepts the handshake but never replies, so the
+			// first run_once() blocks in download_from_peers() until the
+			// 200 ms peer timeout fires.
+			MockPeerConfig mock_cfg;
+			mock_cfg.handshake = MockPeerConfig::HandshakeMode::Silent;
+			mock_cfg.pieces = split_pieces(content, 32768);
+			mock_peer peer(mock_cfg);
+
+			local_test_server server(http_response(tracker_response_for_peer(peer.port())));
+			const TorrentInfo info = build_torrent(content, 32768, "download.bin",
+			                                       "http://127.0.0.1:" + server.port() + "/announce");
+
+			DownloadConfig config = make_config();
+			config.peer_config.timeout = std::chrono::milliseconds(200);
+
+			UiStateStore store;
+			std::atomic < bool > stop_requested{false};
+			DownloadController controller(info, dir.path, config, make_tracker(), store, stop_requested);
+
+			UiState first_result;
+			std::atomic < bool > first_done{false};
+			std::thread first_thread([&controller, &first_result, &first_done]()
+			{
+				first_result = controller.run_once();
+				first_done.store(true);
+			});
+
+			// Wait until the first run is in flight (state "downloading"
+			// is published before download_from_peers() blocks).
+			const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+
+			while (store.snapshot().state != "downloading" && std::chrono::steady_clock::now() < deadline)
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			}
+
+			BOOST_REQUIRE_EQUAL(store.snapshot().state, "downloading");
+			BOOST_CHECK(!first_done.load());
+
+			const size_t requests_before = peer.request_count();
+			const UiState expected = store.snapshot();
+
+			const auto start = std::chrono::steady_clock::now();
+			const UiState second_result = controller.run_once();
+			const auto elapsed = std::chrono::duration_cast < std::chrono::milliseconds > (std::chrono::steady_clock::now() - start);
+
+			// The guarded call must return immediately with the current
+			// snapshot, without starting a second announce/download.
+			BOOST_CHECK(elapsed < std::chrono::milliseconds(100));
+			BOOST_CHECK(!first_done.load());
+			BOOST_CHECK_EQUAL(second_result.state, expected.state);
+			BOOST_CHECK_EQUAL(second_result.pieces_verified, expected.pieces_verified);
+			BOOST_CHECK_EQUAL(second_result.bytes_verified, expected.bytes_verified);
+			BOOST_CHECK_EQUAL(peer.request_count(), requests_before);
+
+			first_thread.join();
+			BOOST_CHECK(first_done.load());
+			BOOST_CHECK_EQUAL(first_result.state, "error");
+			BOOST_CHECK(!first_result.last_error.empty());
+		}
+
+		static void test_announce_transport_failure()
+		{
+			TempDir dir("announce_transport_failure");
+			const std::vector < std::byte > content = make_content(1000);
+
+			// Port 1 on loopback is closed: the announce fails at the
+			// transport layer (connection refused), so announce_all()
+			// records an error and returns no peers.
+			const TorrentInfo info = build_torrent(content, 512, "download.bin", "http://127.0.0.1:1/announce");
+
+			HttpTransport::Config http_config;
+			http_config.connect_timeout = std::chrono::milliseconds(200);
+			http_config.read_timeout = std::chrono::milliseconds(200);
+			http_config.request_timeout = std::chrono::milliseconds(1000);
+			TrackerClient tracker{HttpTransport(http_config)};
+
+			UiStateStore store;
+			std::atomic < bool > stop_requested{false};
+			DownloadController controller(info, dir.path, make_config(), tracker, store, stop_requested);
+
+			const UiState final_state = controller.run_once();
+
+			BOOST_CHECK_EQUAL(final_state.state, "error");
+			BOOST_CHECK(!final_state.last_error.empty());
+			BOOST_CHECK_EQUAL(store.snapshot().state, "error");
+		}
 };
 
 BOOST_AUTO_TEST_CASE(test_success_path)
@@ -758,4 +851,14 @@ BOOST_AUTO_TEST_CASE(test_failure_reason_control_bytes_sanitized)
 BOOST_AUTO_TEST_CASE(test_reannounce_after_complete_sends_completed)
 {
 	test_DownloadController::test_reannounce_after_complete_sends_completed();
+}
+
+BOOST_AUTO_TEST_CASE(test_run_once_while_running_returns_snapshot)
+{
+	test_DownloadController::test_run_once_while_running_returns_snapshot();
+}
+
+BOOST_AUTO_TEST_CASE(test_announce_transport_failure)
+{
+	test_DownloadController::test_announce_transport_failure();
 }
