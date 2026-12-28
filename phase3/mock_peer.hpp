@@ -44,6 +44,9 @@ struct MockPeerConfig
 	};
 
 	HandshakeMode handshake = HandshakeMode::Valid;
+	// BEP-3 allows a zero-piece peer to omit the Bitfield; when set, the
+	// initial Choke/Unchoke is sent without one.
+	bool omit_bitfield = false;
 	bool choke_then_unchoke_on_first_request = false;
 	// When >= 0, send one Have for this (possibly out-of-range) piece
 	// index right after the Bitfield, before the initial Choke/Unchoke.
@@ -255,7 +258,10 @@ class mock_peer
 
 				while (done < src.size())
 				{
-					const ssize_t n = ::write(fd, src.data() + done, src.size() - done);
+					// MSG_NOSIGNAL: a client that already disconnected
+					// must surface as EPIPE, not kill the process with
+					// SIGPIPE (Asio's write suppressed it internally).
+					const ssize_t n = ::send(fd, src.data() + done, src.size() - done, MSG_NOSIGNAL);
 
 					if (n > 0)
 					{
@@ -355,18 +361,21 @@ class mock_peer
 				return;
 			}
 
-			BitField bf(m_config.pieces.size());
-
-			for (size_t i = 0; i < m_config.pieces.size(); ++i)
+			if (!m_config.omit_bitfield)
 			{
-				bf.set_bit(i);
-			}
+				BitField bf(m_config.pieces.size());
 
-			const std::vector<std::byte> bf_frame = encode_message(MsgId::Bitfield, bf.to_bytes());
+				for (size_t i = 0; i < m_config.pieces.size(); ++i)
+				{
+					bf.set_bit(i);
+				}
 
-			if (!write_all(bf_frame))
-			{
-				return;
+				const std::vector<std::byte> bf_frame = encode_message(MsgId::Bitfield, bf.to_bytes());
+
+				if (!write_all(bf_frame))
+				{
+					return;
+				}
 			}
 
 			if (m_config.spurious_have_index >= 0)

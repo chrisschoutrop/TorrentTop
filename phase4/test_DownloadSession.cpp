@@ -545,6 +545,43 @@ class test_DownloadSession
 			BOOST_CHECK_THROW(session.download_from_peers(peers), std::runtime_error);
 			BOOST_CHECK(!session.is_complete());
 		}
+
+		static void test_omit_bitfield_throws_peer_lacks_pieces()
+		{
+			TempDir dir("omit_bitfield");
+			const std::vector<std::byte> content = make_content(90000);
+			const TorrentInfo info = build_single_file_torrent(content, 32768, "download.bin");
+
+			MockPeerConfig mock_cfg;
+			mock_cfg.pieces = split_pieces(content, 32768);
+			mock_cfg.omit_bitfield = true; // Unchoke without a Bitfield
+			mock_peer peer(mock_cfg);
+
+			DownloadSession session(info, dir.path, make_config());
+
+			// The legal Bitfield omission must end the wait immediately
+			// with an all-clear peer_bf, so the picker throws #48c0a4
+			// instead of stalling until the read timeout fires.
+			const auto start = std::chrono::steady_clock::now();
+			bool threw = false;
+
+			try
+			{
+				session.download_from_peer("127.0.0.1", peer.port());
+			}
+			catch (const std::runtime_error& e)
+			{
+				threw = true;
+				// Bare hex only: a literal with the leading '#' here
+				// would duplicate the throw site in check_hex_codes.py.
+				BOOST_CHECK_EQUAL(std::string(e.what()).rfind(std::string("#") + "48c0a4", 0), static_cast<size_t>(0));
+			}
+
+			const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+			BOOST_CHECK(threw);
+			BOOST_CHECK(elapsed < 4000); // well under the 5 s read timeout
+			BOOST_CHECK(!session.is_complete());
+		}
 };
 
 BOOST_AUTO_TEST_CASE(test_single_file_download)
@@ -615,4 +652,9 @@ BOOST_AUTO_TEST_CASE(test_invalid_max_corrupt_attempts)
 BOOST_AUTO_TEST_CASE(test_download_from_peers_all_fail_throws)
 {
 	test_DownloadSession::test_download_from_peers_all_fail_throws();
+}
+
+BOOST_AUTO_TEST_CASE(test_omit_bitfield_throws_peer_lacks_pieces)
+{
+	test_DownloadSession::test_omit_bitfield_throws_peer_lacks_pieces();
 }

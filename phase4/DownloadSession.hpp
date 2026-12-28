@@ -128,11 +128,13 @@ class DownloadSession
 			bool got_bitfield = false;
 
 			// Receive until the peer's BitField arrives, recording choke
-			// state and any Have updates along the way. Requiring a
-			// Bitfield is intentional for Phase 4: the mock peer always
-			// sends one, and a peer with zero pieces (which may legally
-			// omit it) is out of scope here. A peer that never sends one
-			// stalls this loop until PeerConnection's read timeout fires.
+			// state and any Have updates along the way. BEP-3 allows a
+			// peer with zero pieces to omit the Bitfield entirely, so a
+			// Choke/Unchoke before any Bitfield ends the wait with
+			// peer_bf left all-clear: the picker then finds no eligible
+			// pieces and throws #48c0a4, the correct outcome for a
+			// zero-piece peer. A peer that sends neither stalls this
+			// loop until PeerConnection's read timeout fires.
 			while (!got_bitfield)
 			{
 				check_stop();
@@ -152,6 +154,11 @@ class DownloadSession
 				else
 				{
 					handle_state_message(*msg, peer_bf, choked, false);
+
+					if (msg->id == MsgId::Choke || msg->id == MsgId::Unchoke)
+					{
+						break; // legal Bitfield omission: peer has no pieces
+					}
 				}
 			}
 
