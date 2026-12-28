@@ -126,7 +126,9 @@ struct BencodeValue
 		return std::get_if<Dict>(&data);
 	}
 
-	// TODO: Check if it exists with is_* ?
+	// Unchecked accessors: require a prior is_* check and throw
+	// std::bad_variant_access on a type mismatch (by design). Use the
+	// as_* pointer accessors above for the checked path.
 	const Integer& get_int() const
 	{
 		return std::get<Integer>(data);
