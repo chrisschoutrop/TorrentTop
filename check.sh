@@ -152,4 +152,21 @@ else
     echo "SKIP: exp_announce (live network); set TORRENTTOP_LIVE_NETWORK=1 to run it."
 fi
 
+# Fuzzer smoke check: build fuzz_bencode_parser with Clang in a separate
+# build dir and run it briefly. Skipped when Clang is absent.
+if command -v clang++ >/dev/null 2>&1; then
+    echo "=== Fuzzer smoke check (fuzz_bencode_parser, 10s) ==="
+    cmake -S . -B build-fuzz -DCMAKE_CXX_COMPILER=clang++ -DTORRENTTOP_BUILD_FUZZERS=ON -DTORRENTTOP_ASAN=OFF
+    cmake --build build-fuzz --target fuzz_bencode_parser -j
+    FUZZ_CORPUS=$(mktemp -d)
+    if ! timeout 60s ./build-fuzz/bin/fuzz_bencode_parser "$FUZZ_CORPUS" -max_total_time=10; then
+        echo "ERROR in fuzz_bencode_parser smoke check" >&2
+        rm -rf "$FUZZ_CORPUS"
+        exit 1
+    fi
+    rm -rf "$FUZZ_CORPUS"
+else
+    echo "SKIP: fuzzer smoke check (clang++ not found)."
+fi
+
 echo "=== End of checks ==="
