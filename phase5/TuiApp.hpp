@@ -33,11 +33,14 @@ class TuiApp
 		}
 
 		// Supplies the self-pipe created by torrenttop.cpp. Must be called
-		// before run(); the signal thread reads m_signal_pipe[0].
+		// before run(); the signal thread reads m_signal_pipe[0]. If not
+		// called, run() omits the signal-drain thread and relies on the
+		// 250 ms refresh poll to observe stop_requested.
 		void set_signal_pipe(const int pipe_fds[2])
 		{
 			m_signal_pipe[0] = pipe_fds[0];
 			m_signal_pipe[1] = pipe_fds[1];
+			m_signal_pipe_set = true;
 		}
 
 		// Builds the Element tree for one snapshot. Pure: no store access,
@@ -100,31 +103,39 @@ class TuiApp
 				}
 			});
 
-			std::thread signal_thread([&screen, this]()
+			// Only spawn the signal-drain thread when a pipe was supplied
+			// via set_signal_pipe(); otherwise the 250 ms refresh poll
+			// still observes stop_requested.
+			std::thread signal_thread;
+
+			if (m_signal_pipe_set)
 			{
-				// Non-blocking read end: poll briefly so the thread exits
-				// promptly when the stop flag is set (e.g. by `q`, which
-				// writes no pipe byte).
-				char byte = 0;
-
-				while (!m_stop_requested.load())
+				signal_thread = std::thread([&screen, this]()
 				{
-					const ssize_t n = ::read(m_signal_pipe[0], &byte, 1);
+					// Non-blocking read end: poll briefly so the thread exits
+					// promptly when the stop flag is set (e.g. by `q`, which
+					// writes no pipe byte).
+					char byte = 0;
 
-					if (n > 0)
+					while (!m_stop_requested.load())
 					{
-						screen.PostEvent(ftxui::Event::Custom);
+						const ssize_t n = ::read(m_signal_pipe[0], &byte, 1);
+
+						if (n > 0)
+						{
+							screen.PostEvent(ftxui::Event::Custom);
+						}
+						else if (n < 0 && errno != EAGAIN && errno != EINTR)
+						{
+							break;
+						}
+						else
+						{
+							std::this_thread::sleep_for(std::chrono::milliseconds(10));
+						}
 					}
-					else if (n < 0 && errno != EAGAIN && errno != EINTR)
-					{
-						break;
-					}
-					else
-					{
-						std::this_thread::sleep_for(std::chrono::milliseconds(10));
-					}
-				}
-			});
+				});
+			}
 
 			// RAII: join both threads on every exit path.
 			struct ThreadGuard
@@ -218,11 +229,12 @@ class TuiApp
 		std::atomic<bool>& m_reannounce_requested;
 		std::atomic<bool> m_paused{false};
 		ftxui::Element m_last_rendered = ftxui::text("");
-		// Self-pipe for signal delivery: the handler in torrenttop.cpp
-		// writes one byte to m_signal_pipe[1]; the signal thread in run()
-		// reads it and posts a refresh tick. Created by torrenttop.cpp
-		// before TuiApp is constructed.
+		// Self-pipe for signal delivery: the sigwait thread in
+		// torrenttop.cpp writes one byte to m_signal_pipe[1]; the signal
+		// thread in run() reads it and posts a refresh tick. Supplied via
+		// set_signal_pipe() after construction.
 		int m_signal_pipe[2] = {-1, -1};
+		bool m_signal_pipe_set = false;
 };
 
 #endif // TUI_APP_HPP
