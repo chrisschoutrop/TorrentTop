@@ -58,8 +58,11 @@ inline std::string format_bytes(uint64_t bytes)
 		unit = "MiB";
 	}
 
-	// One decimal place via integer arithmetic: tenths = round(bytes * 10 / divisor).
-	const uint64_t tenths = (bytes * 10 + divisor / 2) / divisor;
+	// One decimal place via integer arithmetic, split into whole and
+	// remainder so bytes * 10 cannot overflow for bytes near UINT64_MAX.
+	const uint64_t whole = bytes / divisor;
+	const uint64_t rem = bytes % divisor;
+	const uint64_t tenths = whole * 10 + (rem * 10 + divisor / 2) / divisor;
 	return std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " " + unit;
 }
 

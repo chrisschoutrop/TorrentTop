@@ -28,6 +28,13 @@ BOOST_AUTO_TEST_CASE(test_format_bytes_units)
 	BOOST_CHECK_EQUAL(format_bytes(5497558138880ULL), "5.0 TiB");
 }
 
+BOOST_AUTO_TEST_CASE(test_format_bytes_uint64_max)
+{
+	// bytes * 10 would overflow uint64_t here; the whole/remainder
+	// split must still produce the exact rounded value.
+	BOOST_CHECK_EQUAL(format_bytes(UINT64_MAX), "16777216.0 TiB");
+}
+
 BOOST_AUTO_TEST_CASE(test_ui_state_store_round_trip)
 {
 	UiStateStore store;
