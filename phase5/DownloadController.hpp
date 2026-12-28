@@ -132,17 +132,30 @@ class DownloadController
 			}
 			catch (const std::exception& e)
 			{
+				// ensure_session() may have thrown before m_session was
+				// created; only refresh progress when a session exists,
+				// otherwise keep the progress fields set at the top.
 				if (m_stop_requested.load())
 				{
 					state = m_store.snapshot();
-					refresh_progress(state);
+
+					if (m_session != nullptr)
+					{
+						refresh_progress(state);
+					}
+
 					state.state = "stopped";
 					m_store.update(state);
 					return state;
 				}
 
 				state = m_store.snapshot();
-				refresh_progress(state);
+
+				if (m_session != nullptr)
+				{
+					refresh_progress(state);
+				}
+
 				state.state = "error";
 				state.last_error = e.what();
 				m_store.update(state);
@@ -210,6 +223,15 @@ class DownloadController
 		// on_progress emission ever fired.
 		void refresh_progress(UiState& state) const
 		{
+			if (!m_session)
+			{
+				state.pieces_verified = 0;
+				state.bytes_verified = 0;
+				state.piece_count = m_info.piece_count();
+				state.total_size = m_info.total_size;
+				return;
+			}
+
 			state.pieces_verified = m_session->pieces_verified();
 			state.piece_count = m_info.piece_count();
 			state.total_size = m_info.total_size;

@@ -351,6 +351,41 @@ class test_DownloadController
 			BOOST_CHECK_EQUAL(final_state.last_error, "invalid infohash");
 		}
 
+		static void test_session_constructor_throw_returns_error()
+		{
+			TempDir dir("session_throw");
+			const std::vector<std::byte> content = make_content(90000);
+
+			MockPeerConfig mock_cfg;
+			mock_cfg.pieces = split_pieces(content, 32768);
+			mock_peer peer(mock_cfg);
+
+			local_test_server server(http_response(tracker_response_for_peer(peer.port())));
+			const TorrentInfo info = build_torrent(content, 32768, "download.bin",
+			                                       "http://127.0.0.1:" + server.port() + "/announce");
+
+			// max_corrupt_attempts = 0 makes the DownloadSession constructor
+			// throw std::invalid_argument before touching the filesystem,
+			// so ensure_session() fails with m_session still null. The
+			// catch path must report "error", not dereference null.
+			DownloadConfig config = make_config();
+			config.max_corrupt_attempts = 0;
+
+			UiStateStore store;
+			std::atomic<bool> stop_requested{false};
+			DownloadController controller(info, dir.path, config, make_tracker(), store, stop_requested);
+
+			const UiState final_state = controller.run_once();
+
+			BOOST_CHECK_EQUAL(final_state.state, "error");
+			BOOST_CHECK(!final_state.last_error.empty());
+			BOOST_CHECK_EQUAL(final_state.pieces_verified, static_cast<size_t>(0));
+			BOOST_CHECK_EQUAL(final_state.bytes_verified, static_cast<uint64_t>(0));
+			BOOST_CHECK_EQUAL(final_state.piece_count, static_cast<size_t>(3));
+			BOOST_CHECK_EQUAL(final_state.total_size, static_cast<uint64_t>(90000));
+			BOOST_CHECK_EQUAL(peer.request_count(), static_cast<size_t>(0));
+		}
+
 		static void test_zero_peers_returned()
 		{
 			TempDir dir("zero_peers");
@@ -395,6 +430,11 @@ BOOST_AUTO_TEST_CASE(test_stop_before_run_once)
 BOOST_AUTO_TEST_CASE(test_announce_failure_reason)
 {
 	test_DownloadController::test_announce_failure_reason();
+}
+
+BOOST_AUTO_TEST_CASE(test_session_constructor_throw_returns_error)
+{
+	test_DownloadController::test_session_constructor_throw_returns_error();
 }
 
 BOOST_AUTO_TEST_CASE(test_zero_peers_returned)
