@@ -433,6 +433,8 @@ class test_DownloadController
 			const TorrentInfo info = build_torrent_no_announce(content, 512, "download.bin");
 			BOOST_CHECK(info.announce_urls.empty());
 
+			// No tracker URLs and DHT disabled: nothing to discover
+			// peers from, so the run errors instead of announcing.
 			UiStateStore store;
 			std::atomic < bool > stop_requested{false};
 			DownloadController controller(info, dir.path, make_config(), make_tracker(), store, stop_requested);
@@ -440,8 +442,41 @@ class test_DownloadController
 			const UiState final_state = controller.run_once();
 
 			BOOST_CHECK_EQUAL(final_state.state, "error");
-			BOOST_CHECK(!final_state.last_error.empty());
+			BOOST_CHECK_EQUAL(final_state.last_error, "no peers discovered");
 			BOOST_CHECK_EQUAL(store.snapshot().state, "error");
+		}
+
+		static void test_trackerless_torrent_uses_dht()
+		{
+			TempDir dir("trackerless_dht");
+			const std::vector < std::byte > content = make_content(1000);
+			const TorrentInfo info = build_torrent_no_announce(content, 512, "download.bin");
+			BOOST_CHECK(info.announce_urls.empty());
+
+			// A mock peer serving the torrent, discovered only via
+			// the DHT: the mock DHT node answers get_peers with
+			// the peer's address, and no tracker is consulted.
+			MockPeerConfig mock_cfg;
+			mock_cfg.pieces = split_pieces(content, 512);
+			mock_peer peer(mock_cfg);
+
+			MockDhtNodeConfig dht_config;
+			dht_config.node_id = make_node_id(0x42);
+			dht_config.canned_peers = {{"127.0.0.1", peer.port()}};
+			mock_dht_node dht(dht_config);
+
+			DownloadConfig config = make_config();
+			config.dht = true;
+			UiStateStore store;
+			std::atomic < bool > stop_requested{false};
+			DownloadController controller(info, dir.path, config, make_tracker(), store, stop_requested,
+			                              make_dht_client(dht.port()));
+
+			const UiState final_state = controller.run_once();
+
+			BOOST_CHECK_EQUAL(final_state.state, "complete");
+			BOOST_CHECK_EQUAL(dht.request_count(), static_cast < size_t > (1));
+			BOOST_CHECK_EQUAL(dht.received_requests().front().query, "get_peers");
 		}
 
 		static void test_pre_seeded_complete_output()
@@ -1113,6 +1148,11 @@ BOOST_AUTO_TEST_CASE(test_success_path)
 BOOST_AUTO_TEST_CASE(test_empty_announce_urls)
 {
 	test_DownloadController::test_empty_announce_urls();
+}
+
+BOOST_AUTO_TEST_CASE(test_trackerless_torrent_uses_dht)
+{
+	test_DownloadController::test_trackerless_torrent_uses_dht();
 }
 
 BOOST_AUTO_TEST_CASE(test_pre_seeded_complete_output)

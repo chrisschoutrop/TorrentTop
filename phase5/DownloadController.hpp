@@ -137,29 +137,28 @@ class DownloadController
 			state.total_size = m_info.total_size;
 			state.last_error.clear();
 
-			if (m_info.announce_urls.empty())
-			{
-				state.state = "error";
-				state.last_error = "torrent has no announce URLs";
-				m_store.update(state);
-				return state;
-			}
-
-			state.state = "announcing";
-			m_store.update(state);
-
+			// Torrents without announce URLs (e.g. trackerless
+			// releases) are still discoverable via the DHT, so
+			// skip the tracker announce and fall through to the
+			// DHT lookup below instead of erroring out.
 			MultiAnnounceResult result;
 
-			try
+			if (!m_info.announce_urls.empty())
 			{
-				result = m_tracker.announce_all(m_info.announce_urls, make_announce_request());
-			}
-			catch (const std::exception& e)
-			{
-				state.state = "error";
-				state.last_error = sanitize_for_logging(e.what());
+				state.state = "announcing";
 				m_store.update(state);
-				return state;
+
+				try
+				{
+					result = m_tracker.announce_all(m_info.announce_urls, make_announce_request());
+				}
+				catch (const std::exception& e)
+				{
+					state.state = "error";
+					state.last_error = sanitize_for_logging(e.what());
+					m_store.update(state);
+					return state;
+				}
 			}
 
 			// Record the tracker's scheduling hint even when this run
@@ -219,7 +218,7 @@ class DownloadController
 			if (peers.empty())
 			{
 				state.state = "error";
-				state.last_error = "tracker returned no peers";
+				state.last_error = m_info.announce_urls.empty() ? "no peers discovered" : "tracker returned no peers";
 				m_store.update(state);
 				return state;
 			}
