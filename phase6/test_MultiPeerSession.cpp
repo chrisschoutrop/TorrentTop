@@ -214,6 +214,69 @@ BOOST_AUTO_TEST_CASE(test_rescan_refetches_corrupted_piece)
 	BOOST_CHECK(read_file(dir.path / "data.bin") == content);
 }
 
+BOOST_AUTO_TEST_CASE(test_peer_dropping_mid_download_does_not_abort)
+{
+	TempDir dir("drop");
+	const std::vector<std::byte> content = make_content(1200, 11);
+	const TorrentInfo info = make_info(content, 512);
+
+	// Peer A serves all three pieces but drops the connection after
+	// its first request; peer B serves all three pieces reliably.
+	MockPeerConfig cfg_a;
+	cfg_a.piece_length = 512;
+	cfg_a.pieces.push_back(std::vector<std::byte>(content.begin(), content.begin() + 512));
+	cfg_a.pieces.push_back(std::vector<std::byte>(content.begin() + 512, content.begin() + 1024));
+	cfg_a.pieces.push_back(std::vector<std::byte>(content.begin() + 1024, content.end()));
+	cfg_a.drop_after_requests = 1;
+	mock_peer server_a(cfg_a);
+
+	MockPeerConfig cfg_b;
+	cfg_b.piece_length = 512;
+	cfg_b.pieces.push_back(std::vector<std::byte>(content.begin(), content.begin() + 512));
+	cfg_b.pieces.push_back(std::vector<std::byte>(content.begin() + 512, content.begin() + 1024));
+	cfg_b.pieces.push_back(std::vector<std::byte>(content.begin() + 1024, content.end()));
+	mock_peer server_b(cfg_b);
+
+	PeerConfig peer_cfg;
+	peer_cfg.allow_private_peers = true;
+	peer_cfg.timeout = std::chrono::milliseconds(200);
+
+	MultiPeerSession session(info, dir.path, peer_cfg, PiecePicker::Strategy::Sequential, 42);
+	session.download_from_peers({Peer{"127.0.0.1", server_a.port()}, Peer{"127.0.0.1", server_b.port()}});
+
+	BOOST_CHECK(session.is_complete());
+	BOOST_CHECK_EQUAL(session.pieces_verified(), static_cast<size_t>(3));
+	BOOST_CHECK(read_file(dir.path / "data.bin") == content);
+}
+
+BOOST_AUTO_TEST_CASE(test_all_peers_dead_surfaces_error)
+{
+	TempDir dir("all_dead");
+	// One 5-block piece: a peer that drops after one request can
+	// never deliver it, because the partial piece is reset on
+	// reconnect and block 0 is re-requested from scratch.
+	const std::vector<std::byte> content = make_content(81920, 13);
+	const TorrentInfo info = make_info(content, 81920);
+
+	// Both peers drop after their first request on every connection:
+	// every worker exhausts its retry budget, so the session must
+	// surface an error instead of hanging or reporting success.
+	MockPeerConfig cfg;
+	cfg.piece_length = 81920;
+	cfg.pieces.push_back(content);
+	cfg.drop_after_requests = 1;
+	mock_peer server_a(cfg);
+	mock_peer server_b(cfg);
+
+	PeerConfig peer_cfg;
+	peer_cfg.allow_private_peers = true;
+	peer_cfg.timeout = std::chrono::milliseconds(200);
+
+	MultiPeerSession session(info, dir.path, peer_cfg, PiecePicker::Strategy::Sequential, 42);
+	BOOST_CHECK_THROW(session.download_from_peers({Peer{"127.0.0.1", server_a.port()}, Peer{"127.0.0.1", server_b.port()}}), std::runtime_error);
+	BOOST_CHECK(!session.is_complete());
+}
+
 BOOST_AUTO_TEST_CASE(test_rescan_after_complete_keeps_complete)
 {
 	TempDir dir("rescan_complete");

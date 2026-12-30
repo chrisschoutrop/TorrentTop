@@ -81,6 +81,10 @@ struct MockPeerConfig
 	// Sleep this long before each Piece reply (widens race windows and
 	// proves pipelining issues multiple requests before draining).
 	std::chrono::milliseconds request_delay{0};
+	// When >= 0, close each connection after serving this many
+	// requests (simulates a peer dropping mid-download, on every
+	// reconnect). -1 disables.
+	int drop_after_requests = -1;
 };
 
 class mock_peer
@@ -511,6 +515,8 @@ class mock_peer
 				}
 			}
 
+			size_t connection_requests = 0;
+
 			while (!m_stop.load())
 			{
 				std::array<std::byte, 4> len_buf{};
@@ -643,6 +649,18 @@ class mock_peer
 					const std::vector<std::byte> piece_frame = encode_message(MsgId::Piece, piece_payload);
 
 					if (!write_frame(piece_frame))
+					{
+						return;
+					}
+
+					// Drop the connection after the configured number
+					// of requests served on this connection, simulating
+					// a peer that goes away mid-download (on every
+					// reconnect, so a retrying client sees it again).
+					++connection_requests;
+
+					if (m_config.drop_after_requests >= 0 &&
+					        static_cast<int>(connection_requests) >= m_config.drop_after_requests)
 					{
 						return;
 					}

@@ -72,18 +72,34 @@ class MultiPeerSession
 				complete = m_state.is_complete();
 			}
 
-			if (!complete)
+			if (complete)
 			{
-				for (const std::unique_ptr<PeerWorker>& worker : workers)
-				{
-					if (worker->error() != nullptr)
-					{
-						std::rethrow_exception(worker->error());
-					}
-				}
-
-				throw std::runtime_error("#4c43bc: peers lack remaining pieces");
+				return;
 			}
+
+			// A stop request is not a peer failure: the caller maps it
+			// to a "stopped" state, not an error.
+			if (m_state.stop_requested.load() ||
+			        (m_state.external_stop_requested != nullptr && m_state.external_stop_requested->load()))
+			{
+				throw std::runtime_error("#6a4b05: download stopped by request");
+			}
+
+			// One peer dropping must not abort the download: workers
+			// retry their peer, and the remaining workers keep
+			// fetching. Only when every worker has given up and the
+			// download is still incomplete is the first worker error
+			// surfaced (the caller then re-announces and retries with
+			// a fresh peer list).
+			for (const std::unique_ptr<PeerWorker>& worker : workers)
+			{
+				if (worker->error() != nullptr)
+				{
+					std::rethrow_exception(worker->error());
+				}
+			}
+
+			throw std::runtime_error("#4c43bc: peers lack remaining pieces");
 		}
 
 		bool is_complete() const

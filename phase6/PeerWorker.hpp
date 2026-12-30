@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -149,21 +150,37 @@ class PeerWorker
 		{
 			report_peer_event("connecting to peer " + m_peer.ip + ":" + std::to_string(m_peer.port));
 
-			try
+			// A peer that drops mid-download must not abort the whole
+			// session: reconnect to the same peer and resume from the
+			// shared state (verified pieces stay in `have`; blocks
+			// requested but never received are returned to the
+			// unrequested pool by release_in_flight()). Only a stop
+			// request or exhausting the retry budget ends the worker.
+			for (int attempt = 0; attempt <= kMaxReconnectAttempts; ++attempt)
 			{
-				run_impl();
-			}
-			catch (...)
-			{
-				m_error = std::current_exception();
-
 				try
 				{
-					std::rethrow_exception(m_error);
+					run_impl();
+					return;
 				}
-				catch (const std::exception& e)
+				catch (...)
 				{
-					report_peer_event("peer " + m_peer.ip + ":" + std::to_string(m_peer.port) + " failed: " + e.what());
+					if (is_stop_requested())
+					{
+						m_error = std::current_exception();
+						report_failure();
+						return;
+					}
+
+					if (attempt == kMaxReconnectAttempts)
+					{
+						m_error = std::current_exception();
+						report_failure();
+						return;
+					}
+
+					release_in_flight();
+					std::this_thread::sleep_for(kReconnectDelay);
 				}
 			}
 		}
@@ -530,6 +547,55 @@ class PeerWorker
 			default:
 				break;
 			}
+		}
+
+		// Reconnect budget for a peer that drops mid-download: the
+		// initial attempt plus this many retries, each after a short
+		// pause. A peer that keeps dropping eventually gives up and
+		// reports its error; the other workers keep going.
+		static constexpr int kMaxReconnectAttempts = 3;
+		static constexpr std::chrono::milliseconds kReconnectDelay{250};
+
+		bool is_stop_requested() const
+		{
+			return m_state.stop_requested.load() ||
+			       (m_state.external_stop_requested != nullptr && m_state.external_stop_requested->load());
+		}
+
+		// Reports the captured error for the activity log. m_error
+		// must already be set.
+		void report_failure()
+		{
+			try
+			{
+				std::rethrow_exception(m_error);
+			}
+			catch (const std::exception& e)
+			{
+				report_peer_event("peer " + m_peer.ip + ":" + std::to_string(m_peer.port) + " failed: " + e.what());
+			}
+		}
+
+		// Undoes the in-flight state this worker may have left behind
+		// when its connection died: every piece not yet in `have` is
+		// reset in the assembler and block state, and the picker's
+		// in-flight marks are cleared, so the next attempt (this
+		// worker's or another's) can re-request those pieces instead
+		// of stranding them. Verified pieces in `have` are untouched.
+		void release_in_flight()
+		{
+			std::lock_guard<std::mutex> lock(m_state.mutex);
+
+			for (size_t i = 0; i < m_state.info.piece_count(); ++i)
+			{
+				if (!m_state.have.get_bit(i))
+				{
+					m_state.assembler.reset_piece(i);
+					m_state.piece_state.reset_piece(i);
+				}
+			}
+
+			m_state.picker.reset_in_flight();
 		}
 
 		SharedDownloadState& m_state;
