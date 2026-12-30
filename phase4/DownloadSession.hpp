@@ -50,6 +50,11 @@ struct DownloadConfig
 	// invocation is wrapped in try/catch: a throwing sink cannot abort
 	// the download.
 	std::function<void(const DownloadProgress&)> on_progress;
+	// Optional per-peer event sink, invoked on the download thread
+	// when a peer attempt starts or fails (e.g. "peer 127.0.0.1:6881
+	// failed: #a13e7b: peer read timed out"). Every invocation is
+	// wrapped in try/catch: a throwing sink cannot abort the download.
+	std::function<void(const std::string&)> on_peer_event;
 	// Cooperative cancellation: when non-null and set, download loops
 	// throw std::runtime_error (#f2a1b3) at their next check point.
 	const std::atomic<bool>* stop_requested = nullptr;
@@ -335,6 +340,8 @@ class DownloadSession
 
 				check_stop();
 
+				report_peer_event("connecting to peer " + peer.ip + ":" + std::to_string(peer.port));
+
 				try
 				{
 					download_from_peer(peer.ip, peer.port);
@@ -347,6 +354,15 @@ class DownloadSession
 					if (m_config.stop_requested != nullptr && *m_config.stop_requested)
 					{
 						throw;
+					}
+
+					try
+					{
+						std::rethrow_exception(std::current_exception());
+					}
+					catch (const std::exception& e)
+					{
+						report_peer_event("peer " + peer.ip + ":" + std::to_string(peer.port) + " failed: " + e.what());
 					}
 
 					// A piece left in-flight by the failed attempt must
@@ -421,6 +437,25 @@ class DownloadSession
 			if (m_config.stop_requested != nullptr && *m_config.stop_requested)
 			{
 				throw std::runtime_error("#f2a1b3: download stopped by request");
+			}
+		}
+
+		// Invokes on_peer_event, swallowing any exception the sink
+		// throws so a UI error cannot abort the download.
+		void report_peer_event(const std::string& event) const
+		{
+			if (m_config.on_peer_event == nullptr)
+			{
+				return;
+			}
+
+			try
+			{
+				m_config.on_peer_event(event);
+			}
+			catch (...)
+			{
+				// Intentionally swallowed: peer reporting is best-effort.
 			}
 		}
 

@@ -151,6 +151,11 @@ int main(int argc, char* argv[])
 	config.dht = options.dht;
 	config.peer_config.encryption = options.encryption;
 	config.peer_config.timeout = std::chrono::milliseconds(2000);
+	// Idle wait between messages (e.g. while choked): real peers
+	// send keep-alives every ~120 s, so a 2 s per-operation timeout
+	// would drop healthy choked peers with #a13e7b. The overall
+	// deadline below still bounds a peer that never sends anything.
+	config.peer_config.idle_timeout = std::chrono::seconds(120);
 	config.peer_config.overall_timeout = std::chrono::seconds(30);
 	// Advertise the listen port and refuse self-connects to our own
 	// addresses on it (PeerConnection::is_self_connect).

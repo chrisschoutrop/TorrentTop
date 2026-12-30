@@ -35,6 +35,39 @@ BOOST_AUTO_TEST_CASE(test_format_bytes_uint64_max)
 	BOOST_CHECK_EQUAL(format_bytes(UINT64_MAX), "16777216.0 TiB");
 }
 
+BOOST_AUTO_TEST_CASE(test_ui_state_store_append_activity)
+{
+	UiStateStore store;
+
+	UiState state;
+	state.torrent_name = "download.bin";
+	state.state = "downloading";
+	state.pieces_verified = 1;
+	store.update(state);
+
+	store.append_activity("connecting to peer 127.0.0.1:6881");
+	store.append_activity("DHT returned 2 peer(s), 2 new");
+
+	const UiState snapshot = store.snapshot();
+	BOOST_CHECK_EQUAL(snapshot.state, "downloading");
+	BOOST_CHECK_EQUAL(snapshot.pieces_verified, static_cast<size_t>(1));
+	BOOST_REQUIRE_EQUAL(snapshot.activity.size(), static_cast<size_t>(2));
+	BOOST_CHECK_EQUAL(snapshot.activity[0], "connecting to peer 127.0.0.1:6881");
+	BOOST_CHECK_EQUAL(snapshot.activity[1], "DHT returned 2 peer(s), 2 new");
+
+	// The log is capped: appending beyond kMaxActivityEntries drops
+	// the oldest entries, newest last.
+	for (size_t i = 0; i < UiState::kMaxActivityEntries + 2; ++i)
+	{
+		store.append_activity("entry " + std::to_string(i));
+	}
+
+	const UiState capped = store.snapshot();
+	BOOST_REQUIRE_EQUAL(capped.activity.size(), UiState::kMaxActivityEntries);
+	BOOST_CHECK_EQUAL(capped.activity.front(), "entry 2");
+	BOOST_CHECK_EQUAL(capped.activity.back(), "entry " + std::to_string(UiState::kMaxActivityEntries + 1));
+}
+
 BOOST_AUTO_TEST_CASE(test_ui_state_store_round_trip)
 {
 	UiStateStore store;

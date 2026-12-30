@@ -47,6 +47,12 @@ struct PeerConfig
 {
 	// Per-operation deadline (connect / each read_exact / each write_exact).
 	std::chrono::milliseconds timeout{5000};
+	// Idle deadline for receive_message() while waiting for the next
+	// message (e.g. while choked or waiting for an Unchoke). 0 (or
+	// negative) falls back to `timeout`. A peer that sends nothing
+	// for this long is dropped with #a13e7b instead of being waited
+	// on indefinitely; real peers send keep-alives every ~120 s.
+	std::chrono::milliseconds idle_timeout{0};
 	// Overall deadline for the whole connection, measured from connect().
 	// 0 (or negative) disables it; when set, every per-operation deadline is
 	// clamped to it so a peer trickling bytes cannot keep the connection
@@ -338,8 +344,17 @@ class PeerConnection
 
 		std::optional<WireMessage> receive_message()
 		{
+			return receive_message_impl(m_config.idle_timeout.count() > 0 ? m_config.idle_timeout : m_config.timeout);
+		}
+
+		// Reads one message, waiting up to `idle_timeout` for the first
+		// byte of the length prefix. Once the prefix has arrived the
+		// payload is read with the regular per-operation timeout, so a
+		// peer trickling a large Piece cannot stretch the idle wait.
+		std::optional<WireMessage> receive_message_impl(std::chrono::milliseconds idle_timeout)
+		{
 			std::array<std::byte, 4> len_buf{};
-			read_exact(len_buf);
+			read_exact_idle(len_buf, idle_timeout);
 
 			const uint32_t declared = peer_protocol_detail::read_be32(len_buf);
 
@@ -462,6 +477,28 @@ class PeerConnection
 		void read_exact(std::span<std::byte> dst)
 		{
 			read_exact_raw(dst);
+
+			if (m_receive_stream.has_value())
+			{
+				m_receive_stream->crypt(dst);
+			}
+		}
+
+		// Like read_exact(), but the first byte is waited on for up to
+		// `idle_timeout` (clamped to the overall deadline); the rest
+		// of the buffer uses the regular per-operation timeout.
+		void read_exact_idle(std::span<std::byte> dst, std::chrono::milliseconds idle_timeout)
+		{
+			const auto deadline = std::chrono::steady_clock::now() + idle_timeout;
+
+			if (m_deadline != std::chrono::steady_clock::time_point::max() && deadline > m_deadline)
+			{
+				read_exact_raw(dst, m_deadline);
+			}
+			else
+			{
+				read_exact_raw(dst, deadline);
+			}
 
 			if (m_receive_stream.has_value())
 			{
@@ -663,12 +700,21 @@ class PeerConnection
 
 		void read_exact_raw(std::span<std::byte> dst)
 		{
-			const auto deadline = operation_deadline();
+			read_exact_raw(dst, operation_deadline());
+		}
+
+		// Reads exactly dst.size() bytes, waiting up to `deadline` for
+		// the first byte and then using the regular per-operation
+		// deadline for the remainder. Used by receive_message_impl()
+		// so the idle wait (PeerConfig::idle_timeout) only governs
+		// the gap between messages, not a trickling payload.
+		void read_exact_raw(std::span<std::byte> dst, std::chrono::steady_clock::time_point deadline)
+		{
 			size_t total = 0;
 
 			while (total < dst.size())
 			{
-				wait_for_fd(POLLIN, deadline, "#a13e7b: peer read timed out");
+				wait_for_fd(POLLIN, total == 0 ? deadline : operation_deadline(), "#a13e7b: peer read timed out");
 				boost::system::error_code ec;
 				const size_t n = m_socket.read_some(boost::asio::buffer(dst.data() + total, dst.size() - total), ec);
 
@@ -751,8 +797,18 @@ class PeerConnection
 
 		void read_exact_raw(std::span<std::byte> dst)
 		{
+			read_exact_raw(dst, operation_deadline());
+		}
+
+		// Reads exactly dst.size() bytes, waiting up to `deadline` for
+		// the first byte and then using the regular per-operation
+		// deadline for the remainder. Used by receive_message_impl()
+		// so the idle wait (PeerConfig::idle_timeout) only governs
+		// the gap between messages, not a trickling payload.
+		void read_exact_raw(std::span<std::byte> dst, std::chrono::steady_clock::time_point deadline)
+		{
 			boost::system::error_code io_ec = boost::asio::error::would_block;
-			boost::asio::steady_timer timer(m_io, operation_deadline() - std::chrono::steady_clock::now());
+			boost::asio::steady_timer timer(m_io, deadline - std::chrono::steady_clock::now());
 			bool timed_out = false;
 
 			timer.async_wait([&](const boost::system::error_code & ec)

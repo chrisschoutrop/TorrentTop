@@ -190,11 +190,17 @@ class DownloadController
 			// --no-dht never query the DHT; DHT errors are non-fatal.
 			std::vector<Peer> peers = result.peers;
 
+			if (!m_info.announce_urls.empty())
+			{
+				m_store.append_activity("tracker returned " + std::to_string(peers.size()) + " peer(s)");
+			}
+
 			if (dht_enabled())
 			{
 				try
 				{
 					const std::vector<Peer> dht_peers = m_dht->get_peers(m_info.info_hash);
+					size_t added = 0;
 
 					for (const Peer& dht_peer : dht_peers)
 					{
@@ -206,12 +212,17 @@ class DownloadController
 						if (!duplicate)
 						{
 							peers.push_back(dht_peer);
+							++added;
 						}
 					}
+
+					m_store.append_activity("DHT returned " + std::to_string(dht_peers.size()) + " peer(s), " +
+					                        std::to_string(added) + " new");
 				}
-				catch (const std::exception&)
+				catch (const std::exception& e)
 				{
 					// Non-fatal: fall back to the tracker peers alone.
+					m_store.append_activity(std::string("DHT lookup failed: ") + sanitize_for_logging(e.what()));
 				}
 			}
 
@@ -240,7 +251,11 @@ class DownloadController
 					const std::vector<Peer> capped_peers(peers.begin(),
 					                                     peers.begin() + std::min(peers.size(), m_config.max_peers));
 					MultiPeerSession session(m_info, m_output_root, m_config.peer_config, m_config.strategy,
-					                         m_config.picker_seed, m_config.max_corrupt_attempts, 1, &m_stop_requested);
+					                         m_config.picker_seed, m_config.max_corrupt_attempts, 1, &m_stop_requested,
+					                         [this](const std::string & event)
+					{
+						m_store.append_activity(sanitize_for_logging(event));
+					});
 					session.download_from_peers(capped_peers);
 					complete = session.is_complete();
 					m_multi_pieces_verified = session.pieces_verified();
@@ -374,6 +389,11 @@ class DownloadController
 				state.bytes_verified = progress.bytes_verified;
 				state.total_size = progress.total_size;
 				m_store.update(state);
+			};
+
+			config.on_peer_event = [this](const std::string & event)
+			{
+				m_store.append_activity(sanitize_for_logging(event));
 			};
 
 			// The constructor's stop_requested argument is authoritative:

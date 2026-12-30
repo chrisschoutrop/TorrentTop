@@ -1,6 +1,7 @@
 #ifndef TUI_APP_HPP
 #define TUI_APP_HPP
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -8,6 +9,7 @@
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <unistd.h>
 
@@ -109,9 +111,27 @@ class TuiApp
 
 			const ftxui::Element status = ftxui::vbox(status_elements);
 
+			// Recent peer-discovery / peer-activity events, newest last.
+			ftxui::Elements activity_elements;
+
+			if (!state.activity.empty())
+			{
+				activity_elements.push_back(ftxui::text("Activity:") | ftxui::bold);
+
+				std::vector<ftxui::Element> entries(state.activity.size());
+				std::transform(state.activity.begin(), state.activity.end(), entries.begin(),
+				               [](const std::string & entry)
+				{
+					return ftxui::text("  " + entry) | ftxui::dim;
+				});
+				activity_elements.insert(activity_elements.end(), entries.begin(), entries.end());
+			}
+
+			const ftxui::Element activity = ftxui::vbox(activity_elements);
+
 			const ftxui::Element footer = ftxui::text("q: quit   r: re-announce   p: pause rendering") | ftxui::dim;
 
-			return ftxui::vbox({header, ftxui::separator(), progress, ftxui::separator(), status, ftxui::separator(), footer});
+			return ftxui::vbox({header, ftxui::separator(), progress, ftxui::separator(), status, ftxui::separator(), activity, ftxui::separator(), footer});
 		}
 
 		// Runs the fullscreen loop until `q` or stop_requested is observed.

@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -44,6 +46,12 @@ struct SharedDownloadState
 	// Optional caller-owned stop flag (e.g. the controller's), checked
 	// alongside stop_requested so an external stop aborts workers.
 	const std::atomic<bool>* external_stop_requested = nullptr;
+	// Optional per-peer event sink, invoked from worker threads when a
+	// worker starts or fails (e.g. "peer 127.0.0.1:6881 failed:
+	// #a13e7b: peer read timed out"). Invocations are wrapped in
+	// try/catch by the workers: a throwing sink cannot abort a
+	// download. Must be thread-safe when set.
+	std::function<void(const std::string&)> on_peer_event;
 
 	SharedDownloadState(const TorrentInfo& torrent, const std::filesystem::path& output_root, PiecePicker::Strategy strategy, uint64_t picker_seed, int max_corrupt_attempts_, size_t max_outstanding_blocks_ = 1, const std::atomic<bool>* external_stop_requested_ = nullptr)
 		: info(torrent),
@@ -111,6 +119,8 @@ class PeerWorker
 
 		void run()
 		{
+			report_peer_event("connecting to peer " + m_peer.ip + ":" + std::to_string(m_peer.port));
+
 			try
 			{
 				run_impl();
@@ -118,6 +128,15 @@ class PeerWorker
 			catch (...)
 			{
 				m_error = std::current_exception();
+
+				try
+				{
+					std::rethrow_exception(m_error);
+				}
+				catch (const std::exception& e)
+				{
+					report_peer_event("peer " + m_peer.ip + ":" + std::to_string(m_peer.port) + " failed: " + e.what());
+				}
 			}
 		}
 
@@ -127,6 +146,26 @@ class PeerWorker
 		}
 
 	private:
+		// Invokes the shared on_peer_event sink, swallowing any
+		// exception the sink throws so a UI error cannot abort a
+		// worker.
+		void report_peer_event(const std::string& event) const
+		{
+			if (m_state.on_peer_event == nullptr)
+			{
+				return;
+			}
+
+			try
+			{
+				m_state.on_peer_event(event);
+			}
+			catch (...)
+			{
+				// Intentionally swallowed: peer reporting is best-effort.
+			}
+		}
+
 		void check_stop() const
 		{
 			if (m_state.stop_requested.load() ||

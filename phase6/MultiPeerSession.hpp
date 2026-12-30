@@ -7,9 +7,11 @@
 #include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -27,10 +29,11 @@
 class MultiPeerSession
 {
 	public:
-		MultiPeerSession(const TorrentInfo& info, const std::filesystem::path& output_root, PeerConfig peer_config = {}, PiecePicker::Strategy strategy = PiecePicker::Strategy::RarestFirst, uint64_t picker_seed = 0, int max_corrupt_attempts = 3, size_t max_outstanding_blocks = 1, const std::atomic<bool>* stop_requested = nullptr)
+		MultiPeerSession(const TorrentInfo& info, const std::filesystem::path& output_root, PeerConfig peer_config = {}, PiecePicker::Strategy strategy = PiecePicker::Strategy::RarestFirst, uint64_t picker_seed = 0, int max_corrupt_attempts = 3, size_t max_outstanding_blocks = 1, const std::atomic<bool>* stop_requested = nullptr, std::function<void(const std::string&)> on_peer_event = nullptr)
 			: m_state(info, output_root, strategy, picker_seed, max_corrupt_attempts, max_outstanding_blocks, stop_requested),
 			  m_peer_config(std::move(peer_config))
 		{
+			m_state.on_peer_event = std::move(on_peer_event);
 		}
 
 		void download_from_peers(const std::vector<Peer>& peers)

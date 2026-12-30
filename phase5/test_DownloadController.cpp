@@ -422,6 +422,20 @@ class test_DownloadController
 			BOOST_CHECK(final_state.last_error.empty());
 			BOOST_CHECK_EQUAL(store.snapshot().state, "complete");
 
+			// Discovery and peer activity are recorded in the
+			// activity log for the TUI to display.
+			const UiState snapshot = store.snapshot();
+			BOOST_CHECK(std::any_of(snapshot.activity.begin(), snapshot.activity.end(),
+			                        [](const std::string & entry)
+			{
+				return entry == "tracker returned 1 peer(s)";
+			}));
+			BOOST_CHECK(std::any_of(snapshot.activity.begin(), snapshot.activity.end(),
+			                        [](const std::string & entry)
+			{
+				return entry.rfind("connecting to peer 127.0.0.1:", 0) == 0;
+			}));
+
 			const std::vector < std::byte > on_disk = read_file(dir.path / "download.bin");
 			BOOST_CHECK(std::equal(on_disk.begin(), on_disk.end(), content.begin()));
 		}

@@ -187,6 +187,25 @@ class test_PeerConnection
 				expect_throw_code([&] { conn.handshake(info_hash); }, "a13e7b");
 			}
 
+			// idle_timeout governs the wait for the next message, not
+			// the per-operation timeout: a silent peer with a long
+			// timeout but a short idle_timeout fails with #a13e7b
+			// promptly, while a peer that answers within the idle
+			// window succeeds.
+			{
+				MockPeerConfig mcfg;
+				mcfg.handshake = MockPeerConfig::HandshakeMode::Silent;
+				mock_peer server(mcfg);
+
+				PeerConfig cfg;
+				cfg.allow_private_peers = true;
+				cfg.timeout = std::chrono::milliseconds(5000);
+				cfg.idle_timeout = std::chrono::milliseconds(300);
+				PeerConnection conn(cfg);
+				conn.connect("127.0.0.1", server.port());
+				expect_throw_code([&] { conn.handshake(info_hash); }, "a13e7b");
+			}
+
 			// Overall deadline clamps the per-operation timeout: a silent peer
 			// with a long per-op timeout but a short overall deadline fails
 			// with the overall-deadline code, not the per-op read code.

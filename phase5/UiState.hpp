@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string>
+#include <vector>
 
 // Headless UI state for Phase 5. No FTXUI dependency: the terminal shell
 // (phase5/TuiApp.hpp) renders snapshots of this struct, and all non-terminal
@@ -23,6 +24,12 @@ struct UiState
 	size_t peer_count = 0;
 	uint64_t uploaded_bytes = 0;
 	std::string last_error;
+	// Most recent peer-discovery / peer-activity events, newest last,
+	// capped at kMaxActivityEntries. Written via
+	// UiStateStore::append_activity() so progress updates (which
+	// replace the whole state) do not wipe the log.
+	std::vector<std::string> activity;
+	static constexpr size_t kMaxActivityEntries = 8;
 };
 
 // Human-readable byte count: "B" as an integer, then KiB/MiB/GiB/TiB with
@@ -77,7 +84,30 @@ class UiStateStore
 		void update(const UiState& state)
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
-			m_state = state;
+			// Preserve the activity log: callers snapshot, mutate a
+			// few fields, and update() back, so a wholesale replace
+			// would wipe entries appended between snapshot and
+			// update (e.g. discovery lines appended before the
+			// "downloading" transition).
+			UiState merged = state;
+			merged.activity = m_state.activity;
+			m_state = std::move(merged);
+		}
+
+		// Appends one activity line to the current state's log,
+		// dropping the oldest entries beyond UiState::kMaxActivityEntries.
+		// Unlike update(), this preserves every other field, so it is
+		// safe to call from progress sinks and peer callbacks.
+		void append_activity(const std::string& entry)
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+
+			if (m_state.activity.size() >= UiState::kMaxActivityEntries)
+			{
+				m_state.activity.erase(m_state.activity.begin());
+			}
+
+			m_state.activity.push_back(entry);
 		}
 
 		UiState snapshot() const
