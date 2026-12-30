@@ -28,11 +28,20 @@
 #include <netinet/in.h>
 #endif
 
+#include "../phase6/MseHandshake.hpp"
+
 #include "PeerProtocol.hpp"
 
 // Synchronous single-peer TCP client over Boost.Asio.
 // Deadline pattern follows phase2/HttpTransport.hpp: poll(2) per-operation
 // deadlines on unix, Asio steady_timer elsewhere.
+
+enum class EncryptionMode
+{
+	Disabled,
+	Preferred,
+	Required
+};
 
 struct PeerConfig
 {
@@ -46,6 +55,12 @@ struct PeerConfig
 	bool allow_private_peers = false;
 	std::vector<std::string> local_ips{};
 	uint16_t listen_port = 0;
+	// Peer id sent in the handshake. Empty falls back to make_peer_id().
+	std::string peer_id{};
+	// MSE/PE protocol encryption. Disabled keeps the plaintext-only
+	// behaviour byte-for-byte; Preferred falls back to plaintext when
+	// the peer does not support encryption; Required throws instead.
+	EncryptionMode encryption = EncryptionMode::Disabled;
 };
 
 inline std::vector<std::string> collect_local_ips()
@@ -226,11 +241,87 @@ class PeerConnection
 
 			const boost::asio::ip::tcp::endpoint endpoint(addr, port);
 			connect_with_timeout(endpoint);
+			m_last_ip = ip;
+			m_last_port = port;
 		}
 
 		void handshake(const std::array<std::byte, 20>& info_hash)
 		{
-			const std::vector<std::byte> hs = build_handshake(info_hash, make_peer_id());
+			handshake(info_hash, m_config.peer_id.empty() ? make_peer_id() : m_config.peer_id);
+		}
+
+		void handshake(const std::array<std::byte, 20>& info_hash, const std::string& peer_id)
+		{
+			const std::vector<std::byte> hs = build_handshake(info_hash, peer_id);
+
+			if (m_config.encryption == EncryptionMode::Disabled)
+			{
+				plaintext_handshake(info_hash, hs);
+				return;
+			}
+
+			// MSE/PE runs before the BitTorrent handshake on the raw TCP
+			// stream; the BitTorrent handshake is carried as the
+			// initiator's initial payload data IA in step 3.
+			MseSession session;
+
+			try
+			{
+				session = mse_initiator_handshake(info_hash, hs,
+				                                  [this](std::span<const std::byte> data)
+				{
+					write_exact_raw(data);
+				},
+				[this](std::span<std::byte> data)
+				{
+					read_exact_raw(data);
+				});
+			}
+			catch (...)
+			{
+				// A plaintext-only peer drops the connection when it sees
+				// the DH public key instead of a handshake. Preferred
+				// falls back to a plaintext handshake on a fresh
+				// connection; Required fails with a dedicated code.
+				if (m_config.encryption == EncryptionMode::Required)
+				{
+					close();
+					throw std::runtime_error("#6c2a07: peer declined MSE/PE encryption but EncryptionMode::Required");
+				}
+
+				if (m_last_ip.empty())
+				{
+					throw;
+				}
+
+				connect(m_last_ip, m_last_port);
+				plaintext_handshake(info_hash, hs);
+				return;
+			}
+
+			if (!session.encrypted && m_config.encryption == EncryptionMode::Required)
+			{
+				close();
+				throw std::runtime_error("#6c2a08: peer negotiated plaintext but EncryptionMode::Required");
+			}
+
+			if (session.encrypted)
+			{
+				m_send_stream = session.send_stream;
+				m_receive_stream = session.receive_stream;
+			}
+
+			// The responder's BitTorrent handshake arrives on the payload
+			// stream (encrypted when negotiated, plaintext otherwise).
+			std::array<std::byte, kHandshakeLength> reply{};
+			read_exact(reply);
+
+			const RemoteHandshake remote = parse_handshake(reply, info_hash);
+			m_remote_peer_id = remote.peer_id;
+		}
+
+		void plaintext_handshake(const std::array<std::byte, 20>& info_hash, const std::vector<std::byte>& hs)
+		{
 			write_exact(hs);
 
 			std::array<std::byte, kHandshakeLength> reply{};
@@ -278,6 +369,14 @@ class PeerConnection
 		void send_message(MsgId id, std::span<const std::byte> payload)
 		{
 			const std::vector<std::byte> frame = encode_message(id, payload);
+			write_exact(frame);
+		}
+
+		// Writes a zero-length keep-alive frame directly: encode_message()
+		// rejects zero-length frames, so the four zero bytes are written raw.
+		void send_keepalive()
+		{
+			const std::array<std::byte, 4> frame{};
 			write_exact(frame);
 		}
 
@@ -356,6 +455,34 @@ class PeerConnection
 		}
 
 	private:
+		// Payload-stream I/O: when MSE/PE negotiated RC4, the continued
+		// streams (already past their 1024-byte drop) transform the data
+		// in place before/after the raw socket transfer. When no streams
+		// are installed, these are byte-for-byte the raw operations.
+		void read_exact(std::span<std::byte> dst)
+		{
+			read_exact_raw(dst);
+
+			if (m_receive_stream.has_value())
+			{
+				m_receive_stream->crypt(dst);
+			}
+		}
+
+		void write_exact(std::span<const std::byte> src)
+		{
+			if (m_send_stream.has_value())
+			{
+				std::vector<std::byte> encrypted(src.begin(), src.end());
+				m_send_stream->crypt(encrypted);
+				write_exact_raw(encrypted);
+			}
+			else
+			{
+				write_exact_raw(src);
+			}
+		}
+
 		// Per-operation deadline clamped to the overall connection deadline
 		// (if enabled). Throws #7e702b when the overall deadline has passed.
 		std::chrono::steady_clock::time_point operation_deadline()
@@ -534,7 +661,7 @@ class PeerConnection
 			// against the overall operation deadline.
 		}
 
-		void read_exact(std::span<std::byte> dst)
+		void read_exact_raw(std::span<std::byte> dst)
 		{
 			const auto deadline = operation_deadline();
 			size_t total = 0;
@@ -560,7 +687,7 @@ class PeerConnection
 			}
 		}
 
-		void write_exact(std::span<const std::byte> src)
+		void write_exact_raw(std::span<const std::byte> src)
 		{
 			const auto deadline = operation_deadline();
 			size_t total = 0;
@@ -622,7 +749,7 @@ class PeerConnection
 			}
 		}
 
-		void read_exact(std::span<std::byte> dst)
+		void read_exact_raw(std::span<std::byte> dst)
 		{
 			boost::system::error_code io_ec = boost::asio::error::would_block;
 			boost::asio::steady_timer timer(m_io, operation_deadline() - std::chrono::steady_clock::now());
@@ -659,7 +786,7 @@ class PeerConnection
 			}
 		}
 
-		void write_exact(std::span<const std::byte> src)
+		void write_exact_raw(std::span<const std::byte> src)
 		{
 			boost::system::error_code io_ec = boost::asio::error::would_block;
 			boost::asio::steady_timer timer(m_io, operation_deadline() - std::chrono::steady_clock::now());
@@ -702,6 +829,14 @@ class PeerConnection
 		boost::asio::ip::tcp::socket m_socket;
 		std::string m_remote_peer_id;
 		std::chrono::steady_clock::time_point m_deadline{std::chrono::steady_clock::time_point::max()};
+		// Last endpoint passed to connect(), for the Preferred plaintext
+		// fallback retry in handshake().
+		std::string m_last_ip;
+		uint16_t m_last_port = 0;
+		// MSE/PE payload streams, installed by handshake() when RC4 was
+		// negotiated. Empty for plaintext connections.
+		std::optional<Rc4> m_send_stream;
+		std::optional<Rc4> m_receive_stream;
 };
 
 #endif // PEER_CONNECTION_HPP

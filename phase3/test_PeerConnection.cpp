@@ -260,6 +260,192 @@ class test_PeerConnection
 			BOOST_CHECK_EQUAL(server.request_count(), static_cast<size_t>(1));
 		}
 
+		static void test_encrypted_handshake_and_piece_exchange()
+		{
+			const std::array<std::byte, 20> info_hash = make_info_hash();
+			const std::vector<std::byte> expected_piece = make_piece(128, 7);
+
+			MockPeerConfig mcfg;
+			mcfg.handshake = MockPeerConfig::HandshakeMode::Valid;
+			mcfg.encryption = MockPeerConfig::EncryptionSupport::Mse;
+			mcfg.info_hash = info_hash;
+			mcfg.piece_length = 128;
+			mcfg.pieces.push_back(expected_piece);
+			mock_peer server(mcfg);
+
+			PeerConfig cfg;
+			cfg.allow_private_peers = true;
+			cfg.encryption = EncryptionMode::Required;
+			PeerConnection conn(cfg);
+			conn.connect("127.0.0.1", server.port());
+			conn.handshake(info_hash);
+			BOOST_CHECK_EQUAL(conn.remote_peer_id(), make_peer_id());
+
+			conn.send_bitfield(BitField(1));
+			conn.send_interested(true);
+
+			const std::optional<WireMessage> bf_msg = conn.receive_message();
+			BOOST_REQUIRE(bf_msg.has_value());
+			BOOST_CHECK(bf_msg->id == MsgId::Bitfield);
+			const BitField bf = BitField::from_bytes(bf_msg->payload, 1);
+			BOOST_CHECK(bf.get_bit(0));
+
+			const std::optional<WireMessage> unchoke_msg = conn.receive_message();
+			BOOST_REQUIRE(unchoke_msg.has_value());
+			BOOST_CHECK(unchoke_msg->id == MsgId::Unchoke);
+
+			conn.send_request(0, 0, 128);
+
+			const std::optional<WireMessage> piece_msg = conn.receive_message();
+			BOOST_REQUIRE(piece_msg.has_value());
+			BOOST_CHECK(piece_msg->id == MsgId::Piece);
+
+			PieceArgs args{};
+			BOOST_REQUIRE(parse_piece_payload(piece_msg->payload, args));
+			BOOST_CHECK_EQUAL(args.index, 0u);
+			BOOST_CHECK_EQUAL(args.begin, 0u);
+			BOOST_REQUIRE_EQUAL(args.block.size(), expected_piece.size());
+
+			for (size_t i = 0; i < expected_piece.size(); ++i)
+			{
+				BOOST_CHECK(args.block[i] == expected_piece[i]);
+			}
+
+			BOOST_CHECK_EQUAL(server.request_count(), static_cast<size_t>(1));
+		}
+
+		static void test_required_encryption_against_plaintext_mock_throws()
+		{
+			const std::array<std::byte, 20> info_hash = make_info_hash();
+
+			MockPeerConfig mcfg;
+			mcfg.handshake = MockPeerConfig::HandshakeMode::Valid;
+			mcfg.encryption = MockPeerConfig::EncryptionSupport::PlaintextOnly;
+			mcfg.piece_length = 64;
+			mcfg.pieces.push_back(make_piece(64, 1));
+			mock_peer server(mcfg);
+
+			PeerConfig cfg;
+			cfg.allow_private_peers = true;
+			cfg.encryption = EncryptionMode::Required;
+			PeerConnection conn(cfg);
+			conn.connect("127.0.0.1", server.port());
+			// The plaintext mock reads the DH public key as a handshake and
+			// drops the connection; Required must fail with #6c2a07, not hang.
+			expect_throw_code([&] { conn.handshake(info_hash); }, "6c2a07");
+		}
+
+		static void test_preferred_encryption_falls_back_to_plaintext()
+		{
+			const std::array<std::byte, 20> info_hash = make_info_hash();
+			const std::vector<std::byte> expected_piece = make_piece(64, 3);
+
+			MockPeerConfig mcfg;
+			mcfg.handshake = MockPeerConfig::HandshakeMode::Valid;
+			mcfg.encryption = MockPeerConfig::EncryptionSupport::PlaintextOnly;
+			mcfg.piece_length = 64;
+			mcfg.pieces.push_back(expected_piece);
+			mock_peer server(mcfg);
+
+			PeerConfig cfg;
+			cfg.allow_private_peers = true;
+			cfg.encryption = EncryptionMode::Preferred;
+			PeerConnection conn(cfg);
+			conn.connect("127.0.0.1", server.port());
+			// Preferred against a plaintext-only mock: the MSE/PE attempt
+			// fails (the mock drops the DH bytes), so the client falls
+			// back to a plaintext handshake on a fresh connection.
+			conn.handshake(info_hash);
+			BOOST_CHECK_EQUAL(conn.remote_peer_id(), make_peer_id());
+
+			// Drain the mock's initial Bitfield and Unchoke before requesting.
+			const std::optional<WireMessage> bf_msg = conn.receive_message();
+			BOOST_REQUIRE(bf_msg.has_value());
+			BOOST_CHECK(bf_msg->id == MsgId::Bitfield);
+			const std::optional<WireMessage> unchoke_msg = conn.receive_message();
+			BOOST_REQUIRE(unchoke_msg.has_value());
+			BOOST_CHECK(unchoke_msg->id == MsgId::Unchoke);
+
+			conn.send_request(0, 0, 64);
+			const std::optional<WireMessage> piece_msg = conn.receive_message();
+			BOOST_REQUIRE(piece_msg.has_value());
+			BOOST_CHECK(piece_msg->id == MsgId::Piece);
+			PieceArgs args{};
+			BOOST_REQUIRE(parse_piece_payload(piece_msg->payload, args));
+			BOOST_REQUIRE_EQUAL(args.block.size(), expected_piece.size());
+
+			for (size_t i = 0; i < expected_piece.size(); ++i)
+			{
+				BOOST_CHECK(args.block[i] == expected_piece[i]);
+			}
+		}
+
+		static void test_custom_peer_id_and_keepalive()
+		{
+			const std::array<std::byte, 20> info_hash = make_info_hash();
+			const std::vector<std::byte> expected_piece = make_piece(64, 9);
+
+			MockPeerConfig mcfg;
+			mcfg.handshake = MockPeerConfig::HandshakeMode::Valid;
+			mcfg.piece_length = 64;
+			mcfg.pieces.push_back(expected_piece);
+			mock_peer server(mcfg);
+
+			// Custom peer id via PeerConfig: handshake succeeds.
+			{
+				PeerConfig cfg;
+				cfg.allow_private_peers = true;
+				cfg.peer_id = "-TT0001-012345678901";
+				PeerConnection conn(cfg);
+				conn.connect("127.0.0.1", server.port());
+				conn.handshake(info_hash);
+				BOOST_CHECK_EQUAL(conn.remote_peer_id(), make_peer_id());
+			}
+
+			// Custom peer id via the overload: handshake succeeds.
+			{
+				PeerConfig cfg;
+				cfg.allow_private_peers = true;
+				PeerConnection conn(cfg);
+				conn.connect("127.0.0.1", server.port());
+				conn.handshake(info_hash, "-TT0002-012345678901");
+			}
+
+			// A 19-byte peer id throws the existing #5e6f7a code.
+			{
+				PeerConfig cfg;
+				cfg.allow_private_peers = true;
+				PeerConnection conn(cfg);
+				conn.connect("127.0.0.1", server.port());
+				expect_throw_code([&] { conn.handshake(info_hash, "-TT0003-01234567890"); }, "5e6f7a"); // 19 bytes
+			}
+
+			// send_keepalive() does not desynchronise the next receive_message().
+			{
+				PeerConfig cfg;
+				cfg.allow_private_peers = true;
+				PeerConnection conn(cfg);
+				conn.connect("127.0.0.1", server.port());
+				conn.handshake(info_hash);
+				conn.send_keepalive();
+				conn.send_bitfield(BitField(1));
+				conn.send_interested(true);
+
+				const std::optional<WireMessage> bf_msg = conn.receive_message();
+				BOOST_REQUIRE(bf_msg.has_value());
+				BOOST_CHECK(bf_msg->id == MsgId::Bitfield);
+
+				const std::optional<WireMessage> unchoke_msg = conn.receive_message();
+				BOOST_REQUIRE(unchoke_msg.has_value());
+				BOOST_CHECK(unchoke_msg->id == MsgId::Unchoke);
+
+				conn.send_request(0, 0, 64);
+				const std::optional<WireMessage> piece_msg = conn.receive_message();
+				BOOST_REQUIRE(piece_msg.has_value());
+				BOOST_CHECK(piece_msg->id == MsgId::Piece);
+			}
+		}
+
 		static void test_oversized_prefix_rejected()
 		{
 			const std::array<std::byte, 20> info_hash = make_info_hash();
@@ -388,6 +574,26 @@ BOOST_AUTO_TEST_CASE(test_handshake_variants)
 BOOST_AUTO_TEST_CASE(test_message_exchange_and_keepalive)
 {
 	test_PeerConnection::test_message_exchange_and_keepalive();
+}
+
+BOOST_AUTO_TEST_CASE(test_encrypted_handshake_and_piece_exchange)
+{
+	test_PeerConnection::test_encrypted_handshake_and_piece_exchange();
+}
+
+BOOST_AUTO_TEST_CASE(test_required_encryption_against_plaintext_mock_throws)
+{
+	test_PeerConnection::test_required_encryption_against_plaintext_mock_throws();
+}
+
+BOOST_AUTO_TEST_CASE(test_preferred_encryption_falls_back_to_plaintext)
+{
+	test_PeerConnection::test_preferred_encryption_falls_back_to_plaintext();
+}
+
+BOOST_AUTO_TEST_CASE(test_custom_peer_id_and_keepalive)
+{
+	test_PeerConnection::test_custom_peer_id_and_keepalive();
 }
 
 BOOST_AUTO_TEST_CASE(test_oversized_prefix_rejected)

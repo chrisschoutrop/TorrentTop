@@ -20,6 +20,8 @@
 
 #include <boost/asio.hpp>
 
+#include "../phase6/MseHandshake.hpp"
+
 #include "PeerProtocol.hpp"
 
 // Hermetic loopback-only fake BitTorrent peer for Phase 3 tests and demos.
@@ -56,8 +58,29 @@ struct MockPeerConfig
 	// because test_PeerConnection.cpp sets it for parity with TorrentInfo.
 	uint64_t piece_length = 0;
 	std::vector<std::vector<std::byte>> pieces;
+	// Torrent piece index for each entry of `pieces`. Empty means the
+	// identity mapping (local index == torrent index), which is what all
+	// pre-Phase-6 tests rely on. A non-empty mapping lets a peer hold a
+	// subset of a larger torrent: the Bitfield is sized to the largest
+	// mapped index + 1 and requests are served by torrent index.
+	std::vector<uint32_t> piece_indices;
 	Misbehavior misbehavior = Misbehavior::None;
+	enum class EncryptionSupport
+	{
+		PlaintextOnly,
+		Mse
+	};
+
+	EncryptionSupport encryption = EncryptionSupport::PlaintextOnly;
+	// Info hash of the torrent this mock serves. Required in Mse mode:
+	// the MSE/PE responder derives its keys from SKEY (the info hash)
+	// before the initiator's initial payload data IA can be decrypted,
+	// so the responder must know it a priori (as a real seeder does).
+	std::array<std::byte, 20> info_hash{};
 	bool inject_keepalive_before_piece = false;
+	// Sleep this long before each Piece reply (widens race windows and
+	// proves pipelining issues multiple requests before draining).
+	std::chrono::milliseconds request_delay{0};
 };
 
 class mock_peer
@@ -282,17 +305,93 @@ class mock_peer
 				return true;
 			};
 
+			// MSE/PE responder side: when encryption is enabled, run the
+			// MSE/PE handshake first and take the BitTorrent handshake
+			// from the initiator's initial payload data IA. The payload
+			// stream then uses the continued RC4 streams (no
+			// reinitialization). PlaintextOnly keeps the existing
+			// behaviour byte-for-byte.
+			std::optional<Rc4> send_stream;
+			std::optional<Rc4> receive_stream;
 			std::array<std::byte, kHandshakeLength> client_hs{};
 
-			if (!read_exact(client_hs))
+			if (m_config.encryption == MockPeerConfig::EncryptionSupport::Mse)
 			{
-				return;
+				try
+				{
+					const auto [session, initial_data] = mse_responder_handshake(m_config.info_hash,
+					                                     [write_all](std::span<const std::byte> data)
+					{
+						return write_all(data);
+					},
+					[read_exact](std::span<std::byte> data)
+					{
+						return read_exact(data);
+					});
+
+					if (initial_data.size() != kHandshakeLength || !is_valid_client_protocol(initial_data))
+					{
+						return;
+					}
+
+					for (size_t i = 0; i < kHandshakeLength; ++i)
+					{
+						client_hs[i] = initial_data[i];
+					}
+
+					if (session.encrypted)
+					{
+						send_stream = session.send_stream;
+						receive_stream = session.receive_stream;
+					}
+				}
+				catch (...)
+				{
+					return;
+				}
+			}
+			else
+			{
+				if (!read_exact(client_hs))
+				{
+					return;
+				}
+
+				if (!is_valid_client_protocol(client_hs))
+				{
+					return;
+				}
 			}
 
-			if (!is_valid_client_protocol(client_hs))
+			// Payload-stream wrappers: encrypt/decrypt in place with the
+			// continued RC4 streams when negotiated, otherwise pass
+			// through to the raw socket helpers.
+			const auto read_frame = [&read_exact, &receive_stream](std::span<std::byte> dst) -> bool
 			{
-				return;
-			}
+				if (!read_exact(dst))
+				{
+					return false;
+				}
+
+				if (receive_stream.has_value())
+				{
+					receive_stream->crypt(dst);
+				}
+
+				return true;
+			};
+
+			const auto write_frame = [&write_all, &send_stream](std::span<const std::byte> src) -> bool
+			{
+				if (send_stream.has_value())
+				{
+					std::vector<std::byte> encrypted(src.begin(), src.end());
+					send_stream->crypt(encrypted);
+					return write_all(encrypted);
+				}
+
+				return write_all(src);
+			};
 
 			if (m_config.handshake == MockPeerConfig::HandshakeMode::Silent)
 			{
@@ -338,7 +437,7 @@ class mock_peer
 				reply_hs[info_offset] ^= std::byte{0x01};
 			}
 
-			if (!write_all(reply_hs))
+			if (!write_frame(reply_hs))
 			{
 				return;
 			}
@@ -353,7 +452,7 @@ class mock_peer
 				std::vector<std::byte> prefix;
 				peer_protocol_detail::append_be32(prefix, 0x7FFFFFFFu);
 
-				if (!write_all(prefix))
+				if (!write_frame(prefix))
 				{
 					return;
 				}
@@ -363,16 +462,17 @@ class mock_peer
 
 			if (!m_config.omit_bitfield)
 			{
-				BitField bf(m_config.pieces.size());
+				const size_t bit_count = m_config.piece_indices.empty() ? m_config.pieces.size() : static_cast<size_t>(*std::max_element(m_config.piece_indices.begin(), m_config.piece_indices.end())) + static_cast<size_t>(1);
+				BitField bf(bit_count);
 
 				for (size_t i = 0; i < m_config.pieces.size(); ++i)
 				{
-					bf.set_bit(i);
+					bf.set_bit(m_config.piece_indices.empty() ? i : static_cast<size_t>(m_config.piece_indices[i]));
 				}
 
 				const std::vector<std::byte> bf_frame = encode_message(MsgId::Bitfield, bf.to_bytes());
 
-				if (!write_all(bf_frame))
+				if (!write_frame(bf_frame))
 				{
 					return;
 				}
@@ -384,7 +484,7 @@ class mock_peer
 				peer_protocol_detail::append_be32(have_payload, static_cast<uint32_t>(m_config.spurious_have_index));
 				const std::vector<std::byte> have_frame = encode_message(MsgId::Have, have_payload);
 
-				if (!write_all(have_frame))
+				if (!write_frame(have_frame))
 				{
 					return;
 				}
@@ -396,7 +496,7 @@ class mock_peer
 			{
 				const std::vector<std::byte> choke_frame = encode_message(MsgId::Choke, {});
 
-				if (!write_all(choke_frame))
+				if (!write_frame(choke_frame))
 				{
 					return;
 				}
@@ -405,7 +505,7 @@ class mock_peer
 			{
 				const std::vector<std::byte> unchoke_frame = encode_message(MsgId::Unchoke, {});
 
-				if (!write_all(unchoke_frame))
+				if (!write_frame(unchoke_frame))
 				{
 					return;
 				}
@@ -415,7 +515,7 @@ class mock_peer
 			{
 				std::array<std::byte, 4> len_buf{};
 
-				if (!read_exact(len_buf))
+				if (!read_frame(len_buf))
 				{
 					break;
 				}
@@ -440,7 +540,7 @@ class mock_peer
 					frame[i] = len_buf[i];
 				}
 
-				if (!read_exact(std::span<std::byte>(frame).subspan(4, static_cast<size_t>(msg_len))))
+				if (!read_frame(std::span<std::byte>(frame).subspan(4, static_cast<size_t>(msg_len))))
 				{
 					break;
 				}
@@ -466,7 +566,7 @@ class mock_peer
 					{
 						const std::vector<std::byte> unchoke_frame = encode_message(MsgId::Unchoke, {});
 
-						if (!write_all(unchoke_frame))
+						if (!write_frame(unchoke_frame))
 						{
 							return;
 						}
@@ -479,12 +579,26 @@ class mock_peer
 					const uint32_t begin = peer_protocol_detail::read_be32(p.subspan(4, 4));
 					const uint32_t req_len = peer_protocol_detail::read_be32(p.subspan(8, 4));
 
-					if (index >= m_config.pieces.size())
+					// Resolve the torrent index to a local piece slot.
+					size_t local_index = index;
+
+					if (!m_config.piece_indices.empty())
+					{
+						const auto it = std::find(m_config.piece_indices.begin(), m_config.piece_indices.end(), index);
+
+						if (it == m_config.piece_indices.end())
+						{
+							continue;
+						}
+
+						local_index = static_cast<size_t>(it - m_config.piece_indices.begin());
+					}
+					else if (index >= m_config.pieces.size())
 					{
 						continue;
 					}
 
-					const std::vector<std::byte>& piece = m_config.pieces[index];
+					const std::vector<std::byte>& piece = m_config.pieces[local_index];
 
 					if (begin > piece.size())
 					{
@@ -494,11 +608,16 @@ class mock_peer
 					const size_t remaining = piece.size() - static_cast<size_t>(begin);
 					const size_t to_send = std::min(static_cast<size_t>(req_len), remaining);
 
+					if (m_config.request_delay.count() > 0)
+					{
+						std::this_thread::sleep_for(m_config.request_delay);
+					}
+
 					if (m_config.inject_keepalive_before_piece)
 					{
 						const std::array<std::byte, 4> keepalive{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0}};
 
-						if (!write_all(keepalive))
+						if (!write_frame(keepalive))
 						{
 							return;
 						}
@@ -523,7 +642,7 @@ class mock_peer
 
 					const std::vector<std::byte> piece_frame = encode_message(MsgId::Piece, piece_payload);
 
-					if (!write_all(piece_frame))
+					if (!write_frame(piece_frame))
 					{
 						return;
 					}
