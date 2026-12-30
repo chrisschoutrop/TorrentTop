@@ -13,13 +13,15 @@
 struct UiState
 {
 	std::string torrent_name;
-	// "idle", "announcing", "downloading", "complete", "error", "stopped".
+	// "idle", "announcing", "downloading", "complete", "seeding",
+	// "error", "stopped".
 	std::string state = "idle";
 	size_t pieces_verified = 0;
 	size_t piece_count = 0;
 	uint64_t bytes_verified = 0;
 	uint64_t total_size = 0;
 	size_t peer_count = 0;
+	uint64_t uploaded_bytes = 0;
 	std::string last_error;
 };
 

@@ -9,15 +9,19 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "../phase2/HttpTransport.hpp"
 #include "../phase2/local_test_server.hpp"
 #include "../phase3/mock_peer.hpp"
+#include "../phase6/DhtClient.hpp"
+#include "../phase6/mock_dht_node.hpp"
 
 #define BOOST_TEST_MODULE test_DownloadController
 #include <boost/test/unit_test.hpp>
@@ -145,6 +149,28 @@ class test_DownloadController
 			return parse_torrent(string_to_bytes(torrent));
 		}
 
+		// Same torrent but with info.private = 1 (BEP 27). "private"
+		// sorts after "pieces", so it is appended after the pieces
+		// entry inside the info dict.
+		static TorrentInfo build_torrent_private(const std::vector<std::byte>& content, uint64_t piece_length,
+		        const std::string& name, const std::string& announce_url)
+		{
+			std::string info = "d";
+			info += bencode_string("length") + bencode_int(static_cast<int64_t>(content.size()));
+			info += bencode_string("name") + bencode_string(name);
+			info += bencode_string("piece length") + bencode_int(static_cast<int64_t>(piece_length));
+			info += bencode_string("pieces") + bencode_bytes(piece_hashes(content, piece_length));
+			info += bencode_string("private") + bencode_int(1);
+			info += "e";
+
+			std::string torrent = "d";
+			torrent += bencode_string("announce") + bencode_string(announce_url);
+			torrent += bencode_string("info") + info;
+			torrent += "e";
+
+			return parse_torrent(string_to_bytes(torrent));
+		}
+
 		// Same torrent but with no top-level "announce" key at all.
 		static TorrentInfo build_torrent_no_announce(const std::vector<std::byte>& content, uint64_t piece_length,
 		        const std::string& name)
@@ -181,7 +207,26 @@ class test_DownloadController
 			DownloadConfig config;
 			config.peer_config.allow_private_peers = true; // loopback mock only
 			config.peer_config.timeout = std::chrono::milliseconds(2000);
+			config.dht = false; // DHT is opt-in per test (no client by default)
 			return config;
+		}
+
+		// DhtClient bootstrapped from a single mock node, with a short
+		// transport timeout so a dropping mock cannot stall a test.
+		static std::unique_ptr<DhtClient> make_dht_client(uint16_t bootstrap_port)
+		{
+			DhtConfig dht_config;
+			dht_config.transport = DhtTransport::Config(std::chrono::milliseconds(200), 65536);
+			dht_config.bootstrap_nodes = {{"127.0.0.1", bootstrap_port}};
+			return std::make_unique<DhtClient>(std::move(dht_config));
+		}
+
+		// NodeId with the first byte set (rest zero), for mock DHT nodes.
+		static NodeId make_node_id(uint8_t first_byte)
+		{
+			NodeId id{};
+			id[0] = static_cast<std::byte>(first_byte);
+			return id;
 		}
 
 		static TrackerClient make_tracker()
@@ -200,6 +245,21 @@ class test_DownloadController
 			const char peers_bytes[] = {static_cast<char>(0x7f), static_cast<char>(0x00), static_cast<char>(0x00),
 			                            static_cast<char>(0x01), static_cast<char>((port >> 8) & 0xff),
 			                            static_cast<char>(port & 0xff)
+			                           };
+			body.append(peers_bytes, sizeof(peers_bytes));
+			body += "e";
+			return body;
+		}
+
+		// Same, but with two compact peers (127.0.0.1:port_a, 127.0.0.1:port_b).
+		static std::string tracker_response_for_two_peers(uint16_t port_a, uint16_t port_b)
+		{
+			std::string body = "d8:intervali3600e5:peers12:";
+			const char peers_bytes[] = {static_cast<char>(0x7f), static_cast<char>(0x00), static_cast<char>(0x00),
+			                            static_cast<char>(0x01), static_cast<char>((port_a >> 8) & 0xff),
+			                            static_cast<char>(port_a & 0xff), static_cast<char>(0x7f),
+			                            static_cast<char>(0x00), static_cast<char>(0x00), static_cast<char>(0x01),
+			                            static_cast<char>((port_b >> 8) & 0xff), static_cast<char>(port_b & 0xff)
 			                           };
 			body.append(peers_bytes, sizeof(peers_bytes));
 			body += "e";
@@ -791,6 +851,258 @@ class test_DownloadController
 			BOOST_CHECK(!final_state.last_error.empty());
 			BOOST_CHECK_EQUAL(store.snapshot().state, "error");
 		}
+
+		static void test_multi_peer_download_completes()
+		{
+			TempDir dir("multi_peer");
+			const std::vector < std::byte > content = make_content(90000);
+
+			// Peer A holds pieces 0 and 1, peer B holds pieces 1 and 2:
+			// neither alone can complete the download, so success
+			// proves the multi-peer path ran both workers.
+			MockPeerConfig cfg_a;
+			cfg_a.pieces.push_back(std::vector < std::byte > (content.begin(), content.begin() + 32768));
+			cfg_a.pieces.push_back(std::vector < std::byte > (content.begin() + 32768, content.begin() + 65536));
+			cfg_a.piece_indices = {0, 1};
+			mock_peer peer_a(cfg_a);
+
+			MockPeerConfig cfg_b;
+			cfg_b.pieces.push_back(std::vector < std::byte > (content.begin() + 32768, content.begin() + 65536));
+			cfg_b.pieces.push_back(std::vector < std::byte > (content.begin() + 65536, content.end()));
+			cfg_b.piece_indices = {1, 2};
+			mock_peer peer_b(cfg_b);
+
+			local_test_server server(http_response(tracker_response_for_two_peers(peer_a.port(), peer_b.port())));
+			const TorrentInfo info = build_torrent(content, 32768, "download.bin",
+			                                       "http://127.0.0.1:" + server.port() + "/announce");
+
+			DownloadConfig config = make_config();
+			config.max_peers = 2;
+			config.peer_config.timeout = std::chrono::milliseconds(200);
+
+			UiStateStore store;
+			std::atomic < bool > stop_requested{false};
+			DownloadController controller(info, dir.path, config, make_tracker(), store, stop_requested);
+
+			const UiState final_state = controller.run_once();
+
+			BOOST_CHECK_EQUAL(final_state.state, "complete");
+			BOOST_CHECK_EQUAL(final_state.pieces_verified, static_cast < size_t > (3));
+			BOOST_CHECK_EQUAL(final_state.piece_count, static_cast < size_t > (3));
+			BOOST_CHECK_EQUAL(final_state.bytes_verified, static_cast < uint64_t > (90000));
+			BOOST_CHECK_EQUAL(final_state.peer_count, static_cast < size_t > (2));
+			BOOST_CHECK(final_state.last_error.empty());
+			BOOST_CHECK_EQUAL(store.snapshot().state, "complete");
+
+			const std::vector < std::byte > on_disk = read_file(dir.path / "download.bin");
+			BOOST_CHECK(std::equal(on_disk.begin(), on_disk.end(), content.begin()));
+		}
+
+		static void test_seeding_after_complete()
+		{
+			TempDir dir("seeding");
+			const std::vector < std::byte > content = make_content(90000);
+
+			MockPeerConfig mock_cfg;
+			mock_cfg.pieces = split_pieces(content, 32768);
+			mock_peer peer(mock_cfg);
+
+			local_test_server server(http_response(tracker_response_for_peer(peer.port())));
+			const TorrentInfo info = build_torrent(content, 32768, "download.bin",
+			                                       "http://127.0.0.1:" + server.port() + "/announce");
+
+			DownloadConfig config = make_config();
+			config.seed = true;
+			config.peer_config.listen_port = 0; // ephemeral: no fixed-port collision
+
+			UiStateStore store;
+			std::atomic < bool > stop_requested{false};
+			DownloadController controller(info, dir.path, config, make_tracker(), store, stop_requested);
+
+			const UiState final_state = controller.run_once();
+
+			BOOST_CHECK_EQUAL(final_state.state, "seeding");
+			BOOST_CHECK_EQUAL(final_state.pieces_verified, static_cast < size_t > (3));
+			BOOST_CHECK_EQUAL(store.snapshot().state, "seeding");
+
+			// The bind happens on the seed thread, so poll briefly
+			// for the ephemeral port to appear.
+			const auto port_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+
+			while (controller.seed_port() == 0 && std::chrono::steady_clock::now() < port_deadline)
+			{
+				std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			}
+
+			BOOST_REQUIRE_NE(controller.seed_port(), static_cast < uint16_t > (0));
+
+			// A second DownloadSession downloads byte-exact from the
+			// controller's seed server.
+			TempDir client_dir("seeding_client");
+			DownloadConfig client_config = make_config();
+			client_config.peer_config.timeout = std::chrono::milliseconds(2000);
+			DownloadSession client(info, client_dir.path, client_config);
+			client.download_from_peer("127.0.0.1", controller.seed_port());
+
+			BOOST_CHECK(client.is_complete());
+			const std::vector < std::byte > on_disk = read_file(client_dir.path / "download.bin");
+			BOOST_CHECK(std::equal(on_disk.begin(), on_disk.end(), content.begin()));
+			BOOST_CHECK_GT(controller.uploaded_bytes(), static_cast < uint64_t > (0));
+		}
+
+		static void test_seed_disabled_keeps_complete()
+		{
+			TempDir dir("seed_disabled");
+			const std::vector < std::byte > content = make_content(90000);
+
+			MockPeerConfig mock_cfg;
+			mock_cfg.pieces = split_pieces(content, 32768);
+			mock_peer peer(mock_cfg);
+
+			local_test_server server(http_response(tracker_response_for_peer(peer.port())));
+			const TorrentInfo info = build_torrent(content, 32768, "download.bin",
+			                                       "http://127.0.0.1:" + server.port() + "/announce");
+
+			DownloadConfig config = make_config();
+			config.seed = false;
+
+			UiStateStore store;
+			std::atomic < bool > stop_requested{false};
+			DownloadController controller(info, dir.path, config, make_tracker(), store, stop_requested);
+
+			const UiState final_state = controller.run_once();
+
+			BOOST_CHECK_EQUAL(final_state.state, "complete");
+			BOOST_CHECK_EQUAL(controller.seed_port(), static_cast < uint16_t > (0));
+			BOOST_CHECK_EQUAL(controller.uploaded_bytes(), static_cast < uint64_t > (0));
+		}
+
+		// DHT get_peers() peers are merged after the tracker peers
+		// (deduplicated by ip:port) and the download completes from
+		// the DHT-discovered peer when the tracker returns none.
+		static void test_dht_peers_merged_after_tracker()
+		{
+			TempDir dir("dht_merge");
+			const std::vector < std::byte > content = make_content(90000);
+
+			MockPeerConfig mock_cfg;
+			mock_cfg.pieces = split_pieces(content, 32768);
+			mock_peer peer(mock_cfg);
+
+			MockDhtNodeConfig dht_cfg;
+			dht_cfg.node_id = make_node_id(0x10);
+			dht_cfg.canned_peers = {{"127.0.0.1", peer.port()}};
+			mock_dht_node dht_node(dht_cfg);
+
+			// Tracker returns no peers: the download must come from
+			// the DHT-discovered peer alone.
+			local_test_server server(http_response("d8:intervali3600e5:peers0:e"));
+			const TorrentInfo info = build_torrent(content, 32768, "download.bin",
+			                                       "http://127.0.0.1:" + server.port() + "/announce");
+
+			DownloadConfig config = make_config();
+			config.dht = true;
+
+			UiStateStore store;
+			std::atomic < bool > stop_requested{false};
+			DownloadController controller(info, dir.path, config, make_tracker(), store, stop_requested,
+			                              make_dht_client(dht_node.port()));
+
+			const UiState final_state = controller.run_once();
+
+			BOOST_CHECK_EQUAL(final_state.state, "complete");
+			BOOST_CHECK_EQUAL(final_state.pieces_verified, static_cast < size_t > (3));
+			BOOST_CHECK_EQUAL(final_state.peer_count, static_cast < size_t > (1));
+			BOOST_CHECK_EQUAL(dht_node.request_count(), static_cast < size_t > (1));
+			const std::vector < DhtRequest > requests = dht_node.received_requests();
+			BOOST_REQUIRE_EQUAL(requests.size(), static_cast < size_t > (1));
+			BOOST_CHECK_EQUAL(requests[0].query, "get_peers");
+
+			const std::vector < std::byte > on_disk = read_file(dir.path / "download.bin");
+			BOOST_CHECK(std::equal(on_disk.begin(), on_disk.end(), content.begin()));
+		}
+
+		// A private torrent (BEP 27) never queries the DHT, even
+		// with DHT enabled and a client supplied.
+		static void test_private_torrent_skips_dht()
+		{
+			TempDir dir("private_dht");
+			const std::vector < std::byte > content = make_content(90000);
+
+			MockPeerConfig mock_cfg;
+			mock_cfg.pieces = split_pieces(content, 32768);
+			mock_peer peer(mock_cfg);
+
+			MockDhtNodeConfig dht_cfg;
+			dht_cfg.node_id = make_node_id(0x10);
+			dht_cfg.canned_peers = {{"127.0.0.1", peer.port()}};
+			mock_dht_node dht_node(dht_cfg);
+
+			local_test_server server(http_response(tracker_response_for_peer(peer.port())));
+			const TorrentInfo info = build_torrent_private(content, 32768, "download.bin",
+			                         "http://127.0.0.1:" + server.port() + "/announce");
+			BOOST_REQUIRE(info.is_private);
+
+			DownloadConfig config = make_config();
+			config.dht = true;
+
+			UiStateStore store;
+			std::atomic < bool > stop_requested{false};
+			DownloadController controller(info, dir.path, config, make_tracker(), store, stop_requested,
+			                              make_dht_client(dht_node.port()));
+
+			const UiState final_state = controller.run_once();
+
+			BOOST_CHECK_EQUAL(final_state.state, "complete");
+			BOOST_CHECK_EQUAL(dht_node.request_count(), static_cast < size_t > (0));
+		}
+
+		// When seeding starts after a DHT-enabled run, the
+		// controller announces to the DHT with the seed port.
+		static void test_seeding_announces_to_dht()
+		{
+			TempDir dir("dht_seed");
+			const std::vector < std::byte > content = make_content(90000);
+
+			MockPeerConfig mock_cfg;
+			mock_cfg.pieces = split_pieces(content, 32768);
+			mock_peer peer(mock_cfg);
+
+			MockDhtNodeConfig dht_cfg;
+			dht_cfg.node_id = make_node_id(0x10);
+			dht_cfg.canned_peers = {{"127.0.0.1", peer.port()}};
+			dht_cfg.token = "tok1";
+			mock_dht_node dht_node(dht_cfg);
+
+			local_test_server server(http_response(tracker_response_for_peer(peer.port())));
+			const TorrentInfo info = build_torrent(content, 32768, "download.bin",
+			                                       "http://127.0.0.1:" + server.port() + "/announce");
+
+			DownloadConfig config = make_config();
+			config.seed = true;
+			config.dht = true;
+			config.peer_config.listen_port = 0; // ephemeral: no fixed-port collision
+
+			UiStateStore store;
+			std::atomic < bool > stop_requested{false};
+			DownloadController controller(info, dir.path, config, make_tracker(), store, stop_requested,
+			                              make_dht_client(dht_node.port()));
+
+			const UiState final_state = controller.run_once();
+
+			BOOST_CHECK_EQUAL(final_state.state, "seeding");
+			BOOST_REQUIRE_NE(controller.seed_port(), static_cast < uint16_t > (0));
+
+			// get_peers (during the run) then announce_peer (on seed).
+			const std::vector < DhtRequest > requests = dht_node.received_requests();
+			BOOST_REQUIRE_EQUAL(requests.size(), static_cast < size_t > (2));
+			BOOST_CHECK_EQUAL(requests[0].query, "get_peers");
+			BOOST_CHECK_EQUAL(requests[1].query, "announce_peer");
+			const auto port_it = requests[1].arguments.find(bencode_detail::make_key("port"));
+			BOOST_REQUIRE(port_it != requests[1].arguments.end());
+			BOOST_CHECK(port_it->second.is_int());
+			BOOST_CHECK_EQUAL(port_it->second.get_int(), static_cast < int64_t > (controller.seed_port()));
+		}
 };
 
 BOOST_AUTO_TEST_CASE(test_success_path)
@@ -861,4 +1173,34 @@ BOOST_AUTO_TEST_CASE(test_run_once_while_running_returns_snapshot)
 BOOST_AUTO_TEST_CASE(test_announce_transport_failure)
 {
 	test_DownloadController::test_announce_transport_failure();
+}
+
+BOOST_AUTO_TEST_CASE(test_multi_peer_download_completes)
+{
+	test_DownloadController::test_multi_peer_download_completes();
+}
+
+BOOST_AUTO_TEST_CASE(test_seeding_after_complete)
+{
+	test_DownloadController::test_seeding_after_complete();
+}
+
+BOOST_AUTO_TEST_CASE(test_seed_disabled_keeps_complete)
+{
+	test_DownloadController::test_seed_disabled_keeps_complete();
+}
+
+BOOST_AUTO_TEST_CASE(test_dht_peers_merged_after_tracker)
+{
+	test_DownloadController::test_dht_peers_merged_after_tracker();
+}
+
+BOOST_AUTO_TEST_CASE(test_private_torrent_skips_dht)
+{
+	test_DownloadController::test_private_torrent_skips_dht();
+}
+
+BOOST_AUTO_TEST_CASE(test_seeding_announces_to_dht)
+{
+	test_DownloadController::test_seeding_announces_to_dht();
 }

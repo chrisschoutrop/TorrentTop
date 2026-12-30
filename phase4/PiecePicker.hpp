@@ -98,87 +98,20 @@ class PiecePicker
 		// nullopt when no peers are stored or nothing is eligible.
 		std::optional<uint32_t> next_piece(const BitField& have)
 		{
-			if (m_piece_count.has_value() && have.size() != *m_piece_count)
+			return pick(have, std::nullopt);
+		}
+
+		// Like next_piece(), but only considers pieces set in the stored
+		// bitfield of peer_index, so a worker never requests a piece its
+		// peer does not have. Throws when peer_index is out of range.
+		std::optional<uint32_t> next_piece_for_peer(const BitField& have, size_t peer_index)
+		{
+			if (peer_index >= m_peers.size())
 			{
-				throw std::invalid_argument("#5b8d2f: have bitfield size does not match the fixed piece count");
+				throw std::invalid_argument("#6a4b04: peer_index out of range");
 			}
 
-			if (m_peers.empty())
-			{
-				return std::nullopt;
-			}
-
-			switch (m_strategy)
-			{
-			case Strategy::Sequential:
-			{
-				for (size_t i = 0; i < *m_piece_count; ++i)
-				{
-					if (is_eligible(i, have))
-					{
-						m_in_flight[i] = true;
-						return static_cast<uint32_t>(i);
-					}
-				}
-
-				return std::nullopt;
-			}
-
-			case Strategy::RarestFirst:
-			{
-				std::optional<uint32_t> best;
-				size_t best_availability = 0;
-
-				for (size_t i = 0; i < *m_piece_count; ++i)
-				{
-					if (!is_eligible(i, have))
-					{
-						continue;
-					}
-
-					const size_t availability = availability_count(i);
-
-					// Strictly lower wins, so ties keep the lowest index.
-					if (!best.has_value() || availability < best_availability)
-					{
-						best = static_cast<uint32_t>(i);
-						best_availability = availability;
-					}
-				}
-
-				if (best.has_value())
-				{
-					m_in_flight[*best] = true;
-				}
-
-				return best;
-			}
-
-			case Strategy::Random:
-			{
-				std::vector<uint32_t> eligible;
-
-				for (size_t i = 0; i < *m_piece_count; ++i)
-				{
-					if (is_eligible(i, have))
-					{
-						eligible.push_back(static_cast<uint32_t>(i));
-					}
-				}
-
-				if (eligible.empty())
-				{
-					return std::nullopt;
-				}
-
-				std::uniform_int_distribution<size_t> distribution(0, eligible.size() - 1);
-				const uint32_t pick = eligible[distribution(m_rng)];
-				m_in_flight[pick] = true;
-				return pick;
-			}
-			}
-
-			return std::nullopt;
+			return pick(have, peer_index);
 		}
 
 		// Clears the in-flight flag. Idempotent and never throws, including
@@ -220,9 +153,111 @@ class PiecePicker
 		}
 
 	private:
+		// Shared strategy implementation. When peer_index is set, only
+		// pieces set in that peer's stored bitfield are eligible.
+		std::optional<uint32_t> pick(const BitField& have, std::optional<size_t> peer_index)
+		{
+			if (m_piece_count.has_value() && have.size() != *m_piece_count)
+			{
+				throw std::invalid_argument("#5b8d2f: have bitfield size does not match the fixed piece count");
+			}
+
+			if (m_peers.empty())
+			{
+				return std::nullopt;
+			}
+
+			switch (m_strategy)
+			{
+			case Strategy::Sequential:
+			{
+				for (size_t i = 0; i < *m_piece_count; ++i)
+				{
+					if (is_eligible_for_peer(i, have, peer_index))
+					{
+						m_in_flight[i] = true;
+						return static_cast<uint32_t>(i);
+					}
+				}
+
+				return std::nullopt;
+			}
+
+			case Strategy::RarestFirst:
+			{
+				std::optional<uint32_t> best;
+				size_t best_availability = 0;
+
+				for (size_t i = 0; i < *m_piece_count; ++i)
+				{
+					if (!is_eligible_for_peer(i, have, peer_index))
+					{
+						continue;
+					}
+
+					const size_t availability = availability_count(i);
+
+					// Strictly lower wins, so ties keep the lowest index.
+					if (!best.has_value() || availability < best_availability)
+					{
+						best = static_cast<uint32_t>(i);
+						best_availability = availability;
+					}
+				}
+
+				if (best.has_value())
+				{
+					m_in_flight[*best] = true;
+				}
+
+				return best;
+			}
+
+			case Strategy::Random:
+			{
+				std::vector<uint32_t> eligible;
+
+				for (size_t i = 0; i < *m_piece_count; ++i)
+				{
+					if (is_eligible_for_peer(i, have, peer_index))
+					{
+						eligible.push_back(static_cast<uint32_t>(i));
+					}
+				}
+
+				if (eligible.empty())
+				{
+					return std::nullopt;
+				}
+
+				std::uniform_int_distribution<size_t> distribution(0, eligible.size() - 1);
+				const uint32_t chosen = eligible[distribution(m_rng)];
+				m_in_flight[chosen] = true;
+				return chosen;
+			}
+			}
+
+			return std::nullopt;
+		}
+
 		bool is_eligible(size_t index, const BitField& have) const
 		{
-			return !have.get_bit(index) && !m_in_flight[index] && availability_count(index) > 0;
+			return is_eligible_for_peer(index, have, std::nullopt);
+		}
+
+		bool is_eligible_for_peer(size_t index, const BitField& have, std::optional<size_t> peer_index) const
+		{
+			if (have.get_bit(index) || m_in_flight[index])
+			{
+				return false;
+			}
+
+			if (peer_index.has_value())
+			{
+				return m_peers[*peer_index].get_bit(index);
+			}
+
+			return availability_count(index) > 0;
 		}
 
 		void clear_in_flight(uint32_t index)

@@ -35,6 +35,17 @@ struct DownloadConfig
 	PiecePicker::Strategy strategy = PiecePicker::Strategy::RarestFirst;
 	uint64_t picker_seed = 0;
 	int max_corrupt_attempts = 3;
+	// >1 selects the multi-peer download path (MultiPeerSession);
+	// 1 keeps the legacy single-peer DownloadSession path.
+	size_t max_peers = 1;
+	// When true and the download completes, the controller starts a
+	// SeedServer for the torrent instead of parking in "complete".
+	bool seed = false;
+	// When true (and the torrent is not private), the controller
+	// queries the DHT for peers after the tracker announce and
+	// announces to the DHT when seeding starts. Private torrents
+	// (BEP 27) never use the DHT regardless of this flag.
+	bool dht = true;
 	// Optional progress sink, invoked on the download thread. Every
 	// invocation is wrapped in try/catch: a throwing sink cannot abort
 	// the download.

@@ -95,6 +95,7 @@ add_executable(test_Rc4 phase6/test_Rc4.cpp)
 add_executable(exp_multi_peer phase6/exp_multi_peer.cpp)
 add_executable(exp_seed phase6/exp_seed.cpp)
 add_executable(exp_dht phase6/exp_dht.cpp)
+add_executable(exp_encrypted phase6/exp_encrypted.cpp)
 
 set(TORRENTTOP_TARGETS
     test_BencodeParser
@@ -130,6 +131,7 @@ set(TORRENTTOP_TARGETS
     exp_multi_peer
     exp_seed
     exp_dht
+    exp_encrypted
 )
 
 foreach(t IN LISTS TORRENTTOP_TARGETS)

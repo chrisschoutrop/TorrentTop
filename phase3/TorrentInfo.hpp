@@ -38,6 +38,12 @@ struct TorrentInfo
 	// key is present. Only http:// URLs are accepted (HttpTransport supports no
 	// other scheme); see parse_torrent().
 	std::vector<std::string> announce_urls;
+	// BEP 27: true when info.private is the integer 1. A top-level
+	// "private" key is ignored.
+	bool is_private = false;
+	// Top-level "nodes" (BEP 5 bootstrap list): [host, port] pairs.
+	// Empty when the key is absent.
+	std::vector<std::pair<std::string, uint16_t>> dht_nodes;
 
 	size_t piece_count() const
 	{
@@ -266,10 +272,92 @@ inline TorrentInfo parse_torrent(const std::vector<std::byte>& torrent_bytes)
 		}
 	}
 
+	// Top-level "nodes": a list of [host, port] pairs. Absent is valid.
+	auto nodes_it = top.find(bencode_detail::make_key("nodes"));
+
+	if (nodes_it != top.end())
+	{
+		const List* nodes_list = nodes_it->second.as_list();
+
+		if (nodes_list == nullptr)
+		{
+			throw std::invalid_argument("#6b6a01: \"nodes\" is not a list");
+		}
+
+		for (const BencodeValue& entry_value : *nodes_list)
+		{
+			const List* entry = entry_value.as_list();
+
+			if (entry == nullptr || entry->size() != 2)
+			{
+				throw std::invalid_argument("#6b6a02: \"nodes\" entry must be a list of exactly two elements");
+			}
+
+			const Bytes* host_bytes = entry->at(0).as_bytes();
+
+			if (host_bytes == nullptr)
+			{
+				throw std::invalid_argument("#6b6a03: \"nodes\" entry host is not a byte string");
+			}
+
+			const std::string host = bencode_detail::bytes_to_string(*host_bytes);
+
+			if (host.empty())
+			{
+				throw std::invalid_argument("#6b6a04: \"nodes\" entry host is empty");
+			}
+
+			for (const char c : host)
+			{
+				const auto byte_value = static_cast<unsigned char>(c);
+
+				if (byte_value < 0x20 || byte_value == 0x7f)
+				{
+					throw std::invalid_argument("#6b6a05: \"nodes\" entry host contains a control byte");
+				}
+			}
+
+			const Integer* port_value = entry->at(1).as_int();
+
+			if (port_value == nullptr)
+			{
+				throw std::invalid_argument("#6b6a06: \"nodes\" entry port is not an integer");
+			}
+
+			if (*port_value < 1 || *port_value > 65535)
+			{
+				throw std::invalid_argument("#6b6a07: \"nodes\" entry port out of range 1-65535");
+			}
+
+			result.dht_nodes.emplace_back(host, static_cast<uint16_t>(*port_value));
+		}
+	}
+
 	// The raw span of the info dict IS the exact byte range to hash (valid while torrent_bytes lives).
 	result.info_hash = compute_info_hash(info_value.raw);
 
 	const Dict& info = info_value.get_dict();
+
+	// BEP 27: "private" lives inside the info dict. Only the integer 1
+	// is valid; a top-level "private" key is ignored.
+	auto private_it = info.find(bencode_detail::make_key("private"));
+
+	if (private_it != info.end())
+	{
+		const Integer* private_value = private_it->second.as_int();
+
+		if (private_value == nullptr)
+		{
+			throw std::invalid_argument("#6b6a08: \"private\" is not an integer");
+		}
+
+		if (*private_value != 1)
+		{
+			throw std::invalid_argument("#6b6a09: \"private\" must be the integer 1");
+		}
+
+		result.is_private = true;
+	}
 
 	auto pl_it = info.find(bencode_detail::make_key("piece length"));
 

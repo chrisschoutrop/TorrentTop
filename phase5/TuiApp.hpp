@@ -97,6 +97,11 @@ class TuiApp
 			// wrapping needed for the error text.
 			ftxui::Elements status_elements = {ftxui::text("Peers: " + std::to_string(state.peer_count))};
 
+			if (state.uploaded_bytes != 0)
+			{
+				status_elements.push_back(ftxui::text("Uploaded: " + format_bytes(state.uploaded_bytes)));
+			}
+
 			if (!state.last_error.empty())
 			{
 				status_elements.push_back(ftxui::text("Error: " + state.last_error) | ftxui::color(ftxui::Color::Red));
@@ -234,7 +239,7 @@ class TuiApp
 		// can be unit-tested without a terminal.
 		static ftxui::Color state_color(const std::string& state)
 		{
-			if (state == "complete")
+			if (state == "complete" || state == "seeding")
 			{
 				return ftxui::Color::Green;
 			}

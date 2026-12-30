@@ -196,6 +196,10 @@ if ! timeout 120s bash -c "cd phase6 && ../build/bin/exp_dht"; then
 	echo "ERROR in exp_dht" >&2
 	exit 1
 fi
+if ! timeout 120s bash -c "cd phase6 && ../build/bin/exp_encrypted"; then
+	echo "ERROR in exp_encrypted" >&2
+	exit 1
+fi
 
 # Fuzzer smoke check: build fuzz_bencode_parser with Clang in a separate
 # build dir and run it briefly. Skipped when Clang is absent.

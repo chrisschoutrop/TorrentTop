@@ -139,6 +139,18 @@ class test_TorrentInfo
 			return convert_string_to_bytes(bencoded);
 		}
 
+		// Assemble a synthetic torrent with top-level keys after "info" (sorted-key order:
+		// "info" < "nodes" < "private"). trailing must be a sequence of bencoded
+		// key/value pairs, e.g. "5:nodesl11:dht.examplei6881ee".
+		static std::vector<std::byte> make_torrent_with_trailing_top_level(const std::string& trailing,
+		        const std::string& info_body,
+		        const std::string& pieces_payload)
+		{
+			const std::string bencoded = "d4:infod" + info_body + "6:pieces" +
+			                             std::to_string(pieces_payload.size()) + ":" + pieces_payload + "e" + trailing + "e";
+			return convert_string_to_bytes(bencoded);
+		}
+
 		// Bencode a byte string: "<len>:<payload>".
 		static std::string bencode_string(const std::string& payload)
 		{
@@ -385,6 +397,70 @@ class test_TorrentInfo
 			// Multi-file torrent with an empty "files" list.
 			expect_parse_error(make_torrent("5:filesle4:name4:root12:piece lengthi512e", both_hashes), "ad8a8a");
 		}
+
+		// "private" sorts after "pieces", so it cannot go in info_body
+		// (the builders append "pieces" last); build the torrent by hand.
+		static std::vector<std::byte> make_torrent_with_private(const std::string& private_value, const std::string& pieces_payload)
+		{
+			const std::string bencoded = "d4:infod6:lengthi1000e4:name4:test12:piece lengthi512e6:pieces" +
+			                             std::to_string(pieces_payload.size()) + ":" + pieces_payload + "7:private" + private_value + "ee";
+			return convert_string_to_bytes(bencoded);
+		}
+
+		static void test_private_and_nodes()
+		{
+			const std::string both_hashes = std::string(kHash0) + kHash1;
+			const std::string trailing = "5:nodesll11:dht.examplei6881eel11:dht.examplei6882eee";
+			const TorrentInfo info = parse_torrent(make_torrent_with_trailing_top_level(trailing,
+			                                       "6:lengthi1000e4:name4:test12:piece lengthi512e",
+			                                       both_hashes));
+			BOOST_CHECK(!info.is_private);
+			BOOST_REQUIRE_EQUAL(info.dht_nodes.size(), static_cast<size_t>(2));
+			BOOST_CHECK_EQUAL(info.dht_nodes[0].first, "dht.example");
+			BOOST_CHECK_EQUAL(info.dht_nodes[0].second, 6881);
+			BOOST_CHECK_EQUAL(info.dht_nodes[1].first, "dht.example");
+			BOOST_CHECK_EQUAL(info.dht_nodes[1].second, 6882);
+
+			const TorrentInfo priv = parse_torrent(make_torrent_with_private("i1e", both_hashes));
+			BOOST_CHECK(priv.is_private);
+			BOOST_CHECK(priv.dht_nodes.empty());
+
+			// Absent keys leave the defaults.
+			const TorrentInfo plain = parse_torrent(make_torrent("6:lengthi1000e4:name4:test12:piece lengthi512e", both_hashes));
+			BOOST_CHECK(!plain.is_private);
+			BOOST_CHECK(plain.dht_nodes.empty());
+
+			// A top-level "private" key is ignored.
+			const TorrentInfo top_private = parse_torrent(make_torrent_with_trailing_top_level("7:privatei1e",
+			                                "6:lengthi1000e4:name4:test12:piece lengthi512e",
+			                                both_hashes));
+			BOOST_CHECK(!top_private.is_private);
+		}
+
+		static void test_private_and_nodes_malformed()
+		{
+			const std::string both_hashes = std::string(kHash0) + kHash1;
+			const std::string base_info = "6:lengthi1000e4:name4:test12:piece lengthi512e";
+
+			// info.private = 2 is rejected.
+			expect_parse_error(make_torrent_with_private("i2e", both_hashes), "6b6a09");
+
+			// info.private as a byte string is rejected.
+			expect_parse_error(make_torrent_with_private("1:1", both_hashes), "6b6a08");
+
+			// "nodes" entry with one element is rejected.
+			expect_parse_error(make_torrent_with_trailing_top_level("5:nodesll11:dht.exampleee", base_info, both_hashes), "6b6a02");
+
+			// Integer port 0 and 99999 are rejected.
+			expect_parse_error(make_torrent_with_trailing_top_level("5:nodesll11:dht.examplei0eee", base_info, both_hashes), "6b6a07");
+			expect_parse_error(make_torrent_with_trailing_top_level("5:nodesll11:dht.examplei99999eee", base_info, both_hashes), "6b6a07");
+
+			// Byte-string port is rejected.
+			expect_parse_error(make_torrent_with_trailing_top_level("5:nodesll11:dht.example4:6881ee", base_info, both_hashes), "6b6a06");
+
+			// "nodes" that is not a list is rejected.
+			expect_parse_error(make_torrent_with_trailing_top_level("5:nodesi1e", base_info, both_hashes), "6b6a01");
+		}
 };
 
 BOOST_AUTO_TEST_CASE(test_arch_torrent)
@@ -420,4 +496,14 @@ BOOST_AUTO_TEST_CASE(test_announce_malformed_inputs)
 BOOST_AUTO_TEST_CASE(test_malformed_inputs)
 {
 	test_TorrentInfo::test_malformed_inputs();
+}
+
+BOOST_AUTO_TEST_CASE(test_private_and_nodes)
+{
+	test_TorrentInfo::test_private_and_nodes();
+}
+
+BOOST_AUTO_TEST_CASE(test_private_and_nodes_malformed)
+{
+	test_TorrentInfo::test_private_and_nodes_malformed();
 }

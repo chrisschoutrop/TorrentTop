@@ -289,6 +289,32 @@ class test_FileWriter
 			BOOST_CHECK(!scanned.get_bit(1));
 			BOOST_CHECK(!scanned.get_bit(2));
 		}
+
+		static void test_read_piece_and_block()
+		{
+			TempDir dir("read");
+			const std::vector<std::byte> content = make_content(1200);
+			TorrentInfo info = make_info(content, 512, {TorrentFile{{"data.bin"}, 1200}}, false);
+			info.name = "data.bin";
+
+			FileWriter writer(info, dir.path);
+			write_all_pieces(writer, info, content);
+
+			// read_piece round-trips a written piece.
+			std::vector<std::byte> buffer(static_cast<size_t>(info.piece_size(1)));
+			BOOST_REQUIRE(writer.read_piece(1, buffer));
+			BOOST_CHECK(std::equal(buffer.begin(), buffer.end(), content.begin() + static_cast<std::ptrdiff_t>(512)));
+
+			// read_block returns the exact slice.
+			std::vector<std::byte> block(100);
+			BOOST_REQUIRE(writer.read_block(1, 50, block));
+			BOOST_CHECK(std::equal(block.begin(), block.end(), content.begin() + static_cast<std::ptrdiff_t>(512 + 50)));
+
+			// Out-of-range index / begin beyond piece end returns false.
+			BOOST_CHECK(!writer.read_block(info.piece_count(), 0, block));
+			BOOST_CHECK(!writer.read_block(1, static_cast<uint32_t>(info.piece_size(1)), block));
+			BOOST_CHECK(!writer.read_block(1, static_cast<uint32_t>(info.piece_size(1)) - 1, block));
+		}
 };
 
 BOOST_AUTO_TEST_CASE(test_single_file)
@@ -329,6 +355,11 @@ BOOST_AUTO_TEST_CASE(test_constructor_does_not_truncate_existing_data)
 BOOST_AUTO_TEST_CASE(test_scan_existing)
 {
 	test_FileWriter::test_scan_existing();
+}
+
+BOOST_AUTO_TEST_CASE(test_read_piece_and_block)
+{
+	test_FileWriter::test_read_piece_and_block();
 }
 
 BOOST_AUTO_TEST_CASE(test_scan_existing_missing_file)

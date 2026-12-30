@@ -198,6 +198,91 @@ class FileWriter
 			}
 		}
 
+		// Reads the global byte range of one piece into buffer. Returns false
+		// if any overlapping file is missing, short, or unreadable.
+		bool read_piece(size_t index, std::span<std::byte> buffer) const
+		{
+			const uint64_t piece_start = static_cast<uint64_t>(index) * m_info.piece_length;
+			const uint64_t piece_end = piece_start + static_cast<uint64_t>(buffer.size());
+
+			for (const Entry& entry : m_entries)
+			{
+				if (entry.length == 0)
+				{
+					continue;
+				}
+
+				const uint64_t file_end = entry.offset + entry.length;
+
+				if (file_end <= piece_start || entry.offset >= piece_end)
+				{
+					continue;
+				}
+
+				const uint64_t sub_start = std::max(piece_start, entry.offset);
+				const uint64_t sub_end = std::min(piece_end, file_end);
+				const uint64_t file_offset = sub_start - entry.offset;
+				const size_t length = static_cast<size_t>(sub_end - sub_start);
+
+				if (file_offset > static_cast<uint64_t>(std::numeric_limits<std::streamoff>::max()) ||
+				        length > static_cast<size_t>(std::numeric_limits<std::streamsize>::max()))
+				{
+					return false;
+				}
+
+				std::ifstream stream(entry.path, std::ios::in | std::ios::binary);
+
+				if (!stream)
+				{
+					return false;
+				}
+
+				stream.seekg(static_cast<std::streamoff>(file_offset));
+
+				if (!stream)
+				{
+					return false;
+				}
+
+				stream.read(reinterpret_cast<char*>(buffer.data() + static_cast<size_t>(sub_start - piece_start)), static_cast<std::streamsize>(length));
+
+				if (!stream)
+				{
+					return false;
+				}
+			}
+
+			return true;
+		}
+
+		// Reads one block of a piece into block. Returns false on any bounds
+		// or I/O failure (out-of-range index, begin beyond the piece end, or
+		// a block extending past the piece end).
+		bool read_block(size_t index, uint32_t begin, std::span<std::byte> block) const
+		{
+			if (index >= m_info.piece_count())
+			{
+				return false;
+			}
+
+			const uint64_t piece_size = m_info.piece_size(static_cast<uint64_t>(index));
+
+			if (static_cast<uint64_t>(begin) + static_cast<uint64_t>(block.size()) > piece_size)
+			{
+				return false;
+			}
+
+			std::vector<std::byte> scratch(static_cast<size_t>(piece_size));
+
+			if (!read_piece(index, scratch))
+			{
+				return false;
+			}
+
+			std::copy_n(scratch.begin() + static_cast<std::ptrdiff_t>(begin), block.size(), block.begin());
+			return true;
+		}
+
 		// Returns a BitField of pieces whose bytes on disk hash to the
 		// expected SHA-1. Missing, short, or unreadable files mark pieces
 		// absent; never throws for missing/corrupt files.
@@ -288,63 +373,6 @@ class FileWriter
 			{
 				throw std::runtime_error("#34f7ad: failed to preallocate output file");
 			}
-		}
-
-		// Reads the global byte range of one piece into buffer. Returns false
-		// if any overlapping file is missing, short, or unreadable.
-		bool read_piece(size_t index, std::span<std::byte> buffer) const
-		{
-			const uint64_t piece_start = static_cast<uint64_t>(index) * m_info.piece_length;
-			const uint64_t piece_end = piece_start + static_cast<uint64_t>(buffer.size());
-
-			for (const Entry& entry : m_entries)
-			{
-				if (entry.length == 0)
-				{
-					continue;
-				}
-
-				const uint64_t file_end = entry.offset + entry.length;
-
-				if (file_end <= piece_start || entry.offset >= piece_end)
-				{
-					continue;
-				}
-
-				const uint64_t sub_start = std::max(piece_start, entry.offset);
-				const uint64_t sub_end = std::min(piece_end, file_end);
-				const uint64_t file_offset = sub_start - entry.offset;
-				const size_t length = static_cast<size_t>(sub_end - sub_start);
-
-				if (file_offset > static_cast<uint64_t>(std::numeric_limits<std::streamoff>::max()) ||
-				        length > static_cast<size_t>(std::numeric_limits<std::streamsize>::max()))
-				{
-					return false;
-				}
-
-				std::ifstream stream(entry.path, std::ios::in | std::ios::binary);
-
-				if (!stream)
-				{
-					return false;
-				}
-
-				stream.seekg(static_cast<std::streamoff>(file_offset));
-
-				if (!stream)
-				{
-					return false;
-				}
-
-				stream.read(reinterpret_cast<char*>(buffer.data() + static_cast<size_t>(sub_start - piece_start)), static_cast<std::streamsize>(length));
-
-				if (!stream)
-				{
-					return false;
-				}
-			}
-
-			return true;
 		}
 
 		TorrentInfo m_info;

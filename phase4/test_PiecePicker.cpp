@@ -259,6 +259,35 @@ class test_PiecePicker
 			BOOST_REQUIRE(pick.has_value());
 			BOOST_CHECK_EQUAL(*pick, static_cast<uint32_t>(0));
 		}
+
+		// A piece available only from peer 1 is picked only when
+		// peer_index == 1; in-flight marking prevents a second pick.
+		static void test_next_piece_for_peer()
+		{
+			PiecePicker picker(PiecePicker::Strategy::Sequential);
+			picker.set_peer_availability(0, make_bitfield(3, {0}));
+			picker.set_peer_availability(1, make_bitfield(3, {1, 2}));
+
+			const BitField have = make_bitfield(3, {});
+
+			// Peer 0 only ever sees piece 0.
+			const std::optional<uint32_t> peer0_first = picker.next_piece_for_peer(have, 0);
+			BOOST_REQUIRE(peer0_first.has_value());
+			BOOST_CHECK_EQUAL(*peer0_first, static_cast<uint32_t>(0));
+			BOOST_CHECK(!picker.next_piece_for_peer(have, 0).has_value());
+
+			// Peer 1 sees pieces 1 and 2, in order, each once.
+			const std::optional<uint32_t> peer1_first = picker.next_piece_for_peer(have, 1);
+			BOOST_REQUIRE(peer1_first.has_value());
+			BOOST_CHECK_EQUAL(*peer1_first, static_cast<uint32_t>(1));
+			const std::optional<uint32_t> peer1_second = picker.next_piece_for_peer(have, 1);
+			BOOST_REQUIRE(peer1_second.has_value());
+			BOOST_CHECK_EQUAL(*peer1_second, static_cast<uint32_t>(2));
+			BOOST_CHECK(!picker.next_piece_for_peer(have, 1).has_value());
+
+			// Out-of-range peer_index throws.
+			BOOST_CHECK_THROW(picker.next_piece_for_peer(have, 2), std::invalid_argument);
+		}
 };
 
 BOOST_AUTO_TEST_CASE(test_rarest_first)
@@ -319,4 +348,9 @@ BOOST_AUTO_TEST_CASE(test_clear_peers)
 BOOST_AUTO_TEST_CASE(test_sparse_peer_index)
 {
 	test_PiecePicker::test_sparse_peer_index();
+}
+
+BOOST_AUTO_TEST_CASE(test_next_piece_for_peer)
+{
+	test_PiecePicker::test_next_piece_for_peer();
 }
