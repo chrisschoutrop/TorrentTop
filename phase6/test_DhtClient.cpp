@@ -87,6 +87,26 @@ BOOST_AUTO_TEST_CASE(test_find_node_returns_canned_nodes_and_inserts_responder)
 	BOOST_CHECK(contains_id(client.routing_table().closest(make_id(0x00), 8), make_id(0x10)));
 }
 
+BOOST_AUTO_TEST_CASE(test_find_node_terminates_when_responder_returns_itself)
+{
+	// Regression: bootstrap seeds have no known id, so a responder
+	// that adopts a real id from its response must still match the
+	// seed it was queried as. Before the fix, same_node() compared
+	// ids unconditionally, the adopted responder looked unqueried,
+	// and find_node() re-queried it forever (100% CPU, unkillable
+	// via SIGINT because the worker thread never returned).
+	MockDhtNodeConfig mock_config;
+	mock_config.node_id = make_id(0x10);
+	mock_dht_node mock(mock_config);
+	mock_config.canned_nodes = {make_node(make_id(0x10), mock.port())};
+	mock_dht_node self_returning(mock_config);
+
+	DhtClient client(make_config({{"127.0.0.1", self_returning.port()}}));
+	const std::vector<DhtNode> result = client.find_node(make_id(0x00));
+	BOOST_CHECK(contains_id(result, make_id(0x10)));
+	BOOST_CHECK_EQUAL(self_returning.request_count(), static_cast<size_t>(1));
+}
+
 BOOST_AUTO_TEST_CASE(test_find_node_skips_dropping_mock)
 {
 	MockDhtNodeConfig dropping_config;

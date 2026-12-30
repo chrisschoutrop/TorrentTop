@@ -30,6 +30,11 @@ struct DhtConfig
 class DhtClient
 {
 	public:
+		// Upper bound on queries issued by one find_node()/get_peers()
+		// lookup, so a peer returning fresh nodes forever cannot spin
+		// the lookup indefinitely.
+		static constexpr size_t kMaxLookupQueries = 64;
+
 		explicit DhtClient(DhtConfig config) : m_config(std::move(config)), m_transport(m_config.transport), m_routing_table(m_self_id)
 		{
 			std::random_device random;
@@ -65,7 +70,10 @@ class DhtClient
 			// seeds (unknown id) are not results.
 			std::vector<DhtNode> known;
 
-			while (true)
+			// Hard cap on queries per lookup: a misbehaving peer
+			// returning fresh nodes forever must not spin the
+			// lookup indefinitely.
+			while (queried.size() < kMaxLookupQueries)
 			{
 				std::sort(shortlist.begin(), shortlist.end(), [&target](const DhtNode & a, const DhtNode & b)
 				{
@@ -141,7 +149,10 @@ class DhtClient
 			std::vector<DhtNode> queried;
 			std::vector<Peer> peers;
 
-			while (true)
+			// Hard cap on queries per lookup: a misbehaving peer
+			// returning fresh nodes forever must not spin the
+			// lookup indefinitely.
+			while (queried.size() < kMaxLookupQueries)
 			{
 				std::sort(shortlist.begin(), shortlist.end(), [&info_hash](const DhtNode & a, const DhtNode & b)
 				{
@@ -421,9 +432,22 @@ class DhtClient
 			return false;
 		}
 
+		// Node identity for lookup bookkeeping. Bootstrap seeds have
+		// no known id (all-zero), so a responder that adopts a real
+		// id from its response must still match the seed it was
+		// queried as: when either id is unknown, ip:port alone
+		// identifies the node. Comparing ids unconditionally made
+		// every adopted responder look unqueried, so find_node() /
+		// get_peers() re-queried the same nodes forever.
 		static bool same_node(const DhtNode & a, const DhtNode & b)
 		{
-			return a.id == b.id && a.ip == b.ip && a.port == b.port;
+			if (a.ip != b.ip || a.port != b.port)
+			{
+				return false;
+			}
+
+			const NodeId zero_id{};
+			return a.id == zero_id || b.id == zero_id || a.id == b.id;
 		}
 
 		static bool already_queried(const std::vector<DhtNode>& queried, const DhtNode & node)
