@@ -152,6 +152,51 @@ else
     echo "SKIP: exp_announce (live network); set TORRENTTOP_LIVE_NETWORK=1 to run it."
 fi
 
+if ! timeout 120s bash -c "cd phase6 && ../build/bin/test_DhtClient"; then
+	echo "ERROR in test_DhtClient" >&2
+	exit 1
+fi
+if ! timeout 120s bash -c "cd phase6 && ../build/bin/test_DhtRoutingTable"; then
+	echo "ERROR in test_DhtRoutingTable" >&2
+	exit 1
+fi
+if ! timeout 120s bash -c "cd phase6 && ../build/bin/test_DhtWire"; then
+	echo "ERROR in test_DhtWire" >&2
+	exit 1
+fi
+if ! timeout 120s bash -c "cd phase6 && ../build/bin/test_BencodeEncoder"; then
+	echo "ERROR in test_BencodeEncoder" >&2
+	exit 1
+fi
+if ! timeout 120s bash -c "cd phase6 && ../build/bin/test_PieceState"; then
+	echo "ERROR in test_PieceState" >&2
+	exit 1
+fi
+if ! timeout 120s bash -c "cd phase6 && ../build/bin/test_MultiPeerSession"; then
+	echo "ERROR in test_MultiPeerSession" >&2
+	exit 1
+fi
+if ! timeout 120s bash -c "cd phase6 && ../build/bin/test_SeedServer"; then
+	echo "ERROR in test_SeedServer" >&2
+	exit 1
+fi
+if ! timeout 120s bash -c "cd phase6 && ../build/bin/test_Rc4"; then
+	echo "ERROR in test_Rc4" >&2
+	exit 1
+fi
+if ! timeout 120s bash -c "cd phase6 && ../build/bin/exp_multi_peer"; then
+	echo "ERROR in exp_multi_peer" >&2
+	exit 1
+fi
+if ! timeout 120s bash -c "cd phase6 && ../build/bin/exp_seed"; then
+	echo "ERROR in exp_seed" >&2
+	exit 1
+fi
+if ! timeout 120s bash -c "cd phase6 && ../build/bin/exp_dht"; then
+	echo "ERROR in exp_dht" >&2
+	exit 1
+fi
+
 # Fuzzer smoke check: build fuzz_bencode_parser with Clang in a separate
 # build dir and run it briefly. Skipped when Clang is absent.
 if command -v clang++ >/dev/null 2>&1; then

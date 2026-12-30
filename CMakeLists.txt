@@ -84,6 +84,17 @@ add_executable(test_TuiApp phase5/test_TuiApp.cpp)
 add_executable(test_CliOptions phase5/test_CliOptions.cpp)
 add_executable(exp_tui_smoke phase5/exp_tui_smoke.cpp)
 add_executable(torrenttop phase5/torrenttop.cpp)
+add_executable(test_DhtClient phase6/test_DhtClient.cpp)
+add_executable(test_DhtRoutingTable phase6/test_DhtRoutingTable.cpp)
+add_executable(test_DhtWire phase6/test_DhtWire.cpp)
+add_executable(test_BencodeEncoder phase6/test_BencodeEncoder.cpp)
+add_executable(test_PieceState phase6/test_PieceState.cpp)
+add_executable(test_MultiPeerSession phase6/test_MultiPeerSession.cpp)
+add_executable(test_SeedServer phase6/test_SeedServer.cpp)
+add_executable(test_Rc4 phase6/test_Rc4.cpp)
+add_executable(exp_multi_peer phase6/exp_multi_peer.cpp)
+add_executable(exp_seed phase6/exp_seed.cpp)
+add_executable(exp_dht phase6/exp_dht.cpp)
 
 set(TORRENTTOP_TARGETS
     test_BencodeParser
@@ -108,6 +119,17 @@ set(TORRENTTOP_TARGETS
     test_CliOptions
     exp_tui_smoke
     torrenttop
+    test_DhtClient
+    test_DhtRoutingTable
+    test_DhtWire
+    test_BencodeEncoder
+    test_PieceState
+    test_MultiPeerSession
+    test_SeedServer
+    test_Rc4
+    exp_multi_peer
+    exp_seed
+    exp_dht
 )
 
 foreach(t IN LISTS TORRENTTOP_TARGETS)
@@ -137,6 +159,14 @@ target_link_libraries(test_UiState PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_DownloadController PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_TuiApp PRIVATE Boost::unit_test_framework)
 target_link_libraries(test_CliOptions PRIVATE Boost::unit_test_framework)
+target_link_libraries(test_DhtClient PRIVATE Boost::unit_test_framework)
+target_link_libraries(test_DhtRoutingTable PRIVATE Boost::unit_test_framework)
+target_link_libraries(test_DhtWire PRIVATE Boost::unit_test_framework)
+target_link_libraries(test_BencodeEncoder PRIVATE Boost::unit_test_framework)
+target_link_libraries(test_PieceState PRIVATE Boost::unit_test_framework)
+target_link_libraries(test_MultiPeerSession PRIVATE Boost::unit_test_framework)
+target_link_libraries(test_SeedServer PRIVATE Boost::unit_test_framework)
+target_link_libraries(test_Rc4 PRIVATE Boost::unit_test_framework)
 
 # FTXUI for the terminal shell only (plan_phase5.md, Step 5); test_TuiApp
 # includes TuiApp.hpp and needs the same libraries.
@@ -173,6 +203,22 @@ add_test(NAME test_TuiApp COMMAND test_TuiApp)
 set_tests_properties(test_TuiApp PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase5)
 add_test(NAME test_CliOptions COMMAND test_CliOptions)
 set_tests_properties(test_CliOptions PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase5)
+add_test(NAME test_DhtClient COMMAND test_DhtClient)
+set_tests_properties(test_DhtClient PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase6)
+add_test(NAME test_DhtRoutingTable COMMAND test_DhtRoutingTable)
+set_tests_properties(test_DhtRoutingTable PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase6)
+add_test(NAME test_DhtWire COMMAND test_DhtWire)
+set_tests_properties(test_DhtWire PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase6)
+add_test(NAME test_BencodeEncoder COMMAND test_BencodeEncoder)
+set_tests_properties(test_BencodeEncoder PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase6)
+add_test(NAME test_PieceState COMMAND test_PieceState)
+set_tests_properties(test_PieceState PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase6)
+add_test(NAME test_MultiPeerSession COMMAND test_MultiPeerSession)
+set_tests_properties(test_MultiPeerSession PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase6)
+add_test(NAME test_SeedServer COMMAND test_SeedServer)
+set_tests_properties(test_SeedServer PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase6)
+add_test(NAME test_Rc4 COMMAND test_Rc4)
+set_tests_properties(test_Rc4 PROPERTIES WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/phase6)
 
 # libFuzzer target: separate sanitizer set, must NOT inherit the ASan/UBSan flags above.
 if(TORRENTTOP_BUILD_FUZZERS)
