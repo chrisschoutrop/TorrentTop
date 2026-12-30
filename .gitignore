@@ -75,3 +75,7 @@ crash-*
 # Fuzzer build dir and corpus (phase1/fuzzer_run.sh, check.sh smoke check)
 build-fuzz/
 fuzzer_corpus/
+
+
+# Reference
+reference_specification/
