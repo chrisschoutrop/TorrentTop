@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -273,6 +274,73 @@ class test_FileWriter
 			}
 		}
 
+		static void test_scan_existing_stop_requested()
+		{
+			TempDir dir("scan_stop");
+			const std::vector<std::byte> content = make_content(1200);
+			TorrentInfo info = make_info(content, 512, {TorrentFile{{"data.bin"}, 1200}}, false);
+			info.name = "data.bin";
+			FileWriter writer(info, dir.path);
+			write_all_pieces(writer, info, content);
+
+			// A set stop flag aborts the scan immediately with #f2a1b3
+			// instead of hashing the whole file.
+			std::atomic<bool> stop_requested{true};
+			BOOST_CHECK_THROW(writer.scan_existing(&stop_requested), std::runtime_error);
+
+			// A clear flag scans normally.
+			stop_requested.store(false);
+			BitField scanned = writer.scan_existing(&stop_requested);
+
+			for (size_t i = 0; i < scanned.size(); ++i)
+			{
+				BOOST_CHECK(scanned.get_bit(i));
+			}
+		}
+
+		static void test_scan_existing_cache_detects_external_write()
+		{
+			TempDir dir("scan_cache");
+			const std::vector<std::byte> content = make_content(1200);
+			TorrentInfo info = make_info(content, 512, {TorrentFile{{"data.bin"}, 1200}}, false);
+			info.name = "data.bin";
+			FileWriter writer(info, dir.path);
+			write_all_pieces(writer, info, content);
+
+			// First scan verifies everything on disk and caches the
+			// result keyed by the files' (mtime, size) snapshot.
+			BitField first = writer.scan_existing();
+
+			for (size_t i = 0; i < first.size(); ++i)
+			{
+				BOOST_CHECK(first.get_bit(i));
+			}
+
+			// A second scan over unchanged files returns the cached
+			// result without re-hashing.
+			BitField cached = writer.scan_existing();
+
+			for (size_t i = 0; i < cached.size(); ++i)
+			{
+				BOOST_CHECK(cached.get_bit(i));
+			}
+
+			// Corrupt piece 0 on disk (external write, mtime bump):
+			// the next scan must re-verify and drop the piece.
+			{
+				std::fstream stream(dir.path / "data.bin", std::ios::in | std::ios::out | std::ios::binary);
+				BOOST_REQUIRE(stream.good());
+				const char zeros[16] = {};
+				stream.write(zeros, sizeof(zeros));
+				BOOST_REQUIRE(stream.good());
+			}
+
+			BitField reverified = writer.scan_existing();
+			BOOST_CHECK(!reverified.get_bit(0));
+			BOOST_CHECK(reverified.get_bit(1));
+			BOOST_CHECK(reverified.get_bit(2));
+		}
+
 		static void test_scan_existing_missing_file()
 		{
 			TempDir dir("scan_missing");
@@ -365,4 +433,14 @@ BOOST_AUTO_TEST_CASE(test_read_piece_and_block)
 BOOST_AUTO_TEST_CASE(test_scan_existing_missing_file)
 {
 	test_FileWriter::test_scan_existing_missing_file();
+}
+
+BOOST_AUTO_TEST_CASE(test_scan_existing_stop_requested)
+{
+	test_FileWriter::test_scan_existing_stop_requested();
+}
+
+BOOST_AUTO_TEST_CASE(test_scan_existing_cache_detects_external_write)
+{
+	test_FileWriter::test_scan_existing_cache_detects_external_write();
 }

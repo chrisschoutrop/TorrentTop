@@ -169,6 +169,81 @@ BOOST_AUTO_TEST_CASE(test_pipelining_no_duplicate_requests)
 	BOOST_CHECK(read_file(dir.path / "data.bin") == content);
 }
 
+BOOST_AUTO_TEST_CASE(test_rescan_refetches_corrupted_piece)
+{
+	TempDir dir("rescan");
+	const std::vector<std::byte> content = make_content(1200, 9);
+	const TorrentInfo info = make_info(content, 512);
+
+	MockPeerConfig cfg;
+	cfg.piece_length = 512;
+	cfg.pieces.push_back(std::vector<std::byte>(content.begin(), content.begin() + 512));
+	cfg.pieces.push_back(std::vector<std::byte>(content.begin() + 512, content.begin() + 1024));
+	cfg.pieces.push_back(std::vector<std::byte>(content.begin() + 1024, content.end()));
+	mock_peer server(cfg);
+
+	PeerConfig peer_cfg;
+	peer_cfg.allow_private_peers = true;
+	peer_cfg.timeout = std::chrono::milliseconds(200);
+
+	MultiPeerSession session(info, dir.path, peer_cfg, PiecePicker::Strategy::Sequential, 42);
+	session.download_from_peers({Peer{"127.0.0.1", server.port()}});
+	BOOST_CHECK(session.is_complete());
+	BOOST_CHECK(server.request_count() > static_cast<size_t>(0));
+
+	// Corrupt piece 0 on disk: zero its first 16 bytes so the resume
+	// scan no longer hashes it as present.
+	{
+		std::fstream stream(dir.path / "data.bin", std::ios::in | std::ios::out | std::ios::binary);
+		BOOST_REQUIRE(stream.good());
+		const char zeros[16] = {};
+		stream.write(zeros, sizeof(zeros));
+		BOOST_REQUIRE(stream.good());
+	}
+
+	// Reuse the SAME session: rescan() must drop piece 0 from `have`
+	// and the next download must re-fetch it.
+	session.rescan();
+	BOOST_CHECK(!session.is_complete());
+	session.download_from_peers({Peer{"127.0.0.1", server.port()}});
+
+	BOOST_CHECK(session.is_complete());
+	BOOST_CHECK_EQUAL(session.pieces_verified(), static_cast<size_t>(3));
+	// The corrupted piece was re-fetched: the file matches the
+	// original content byte for byte again.
+	BOOST_CHECK(read_file(dir.path / "data.bin") == content);
+}
+
+BOOST_AUTO_TEST_CASE(test_rescan_after_complete_keeps_complete)
+{
+	TempDir dir("rescan_complete");
+	const std::vector<std::byte> content = make_content(1200, 9);
+	const TorrentInfo info = make_info(content, 512);
+
+	MockPeerConfig cfg;
+	cfg.piece_length = 512;
+	cfg.pieces.push_back(std::vector<std::byte>(content.begin(), content.begin() + 512));
+	cfg.pieces.push_back(std::vector<std::byte>(content.begin() + 512, content.begin() + 1024));
+	cfg.pieces.push_back(std::vector<std::byte>(content.begin() + 1024, content.end()));
+	mock_peer server(cfg);
+
+	PeerConfig peer_cfg;
+	peer_cfg.allow_private_peers = true;
+	peer_cfg.timeout = std::chrono::milliseconds(200);
+
+	MultiPeerSession session(info, dir.path, peer_cfg, PiecePicker::Strategy::Sequential, 42);
+	session.download_from_peers({Peer{"127.0.0.1", server.port()}});
+	BOOST_CHECK(session.is_complete());
+	const size_t requests_after_download = server.request_count();
+
+	// A rescan after completion trusts the pieces this session
+	// verified and must not drop any of them (or re-fetch anything).
+	session.rescan();
+	BOOST_CHECK(session.is_complete());
+	BOOST_CHECK_EQUAL(session.pieces_verified(), static_cast<size_t>(3));
+	BOOST_CHECK_EQUAL(server.request_count(), requests_after_download);
+}
+
 BOOST_AUTO_TEST_CASE(test_empty_peer_list_rejected)
 {
 	TempDir dir("empty");

@@ -3,12 +3,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -196,6 +198,11 @@ class FileWriter
 					throw std::runtime_error("#2aaf27: failed to flush piece data");
 				}
 			}
+
+			// The output changed under the scan cache: the next
+			// scan_existing() must re-verify rather than trust the
+			// previous result.
+			m_scan_cache_valid = false;
 		}
 
 		// Reads the global byte range of one piece into buffer. Returns false
@@ -285,13 +292,44 @@ class FileWriter
 
 		// Returns a BitField of pieces whose bytes on disk hash to the
 		// expected SHA-1. Missing, short, or unreadable files mark pieces
-		// absent; never throws for missing/corrupt files.
-		BitField scan_existing()
+		// absent; never throws for missing/corrupt files. When
+		// stop_requested is non-null and set, the scan aborts early and
+		// throws #88e5aa / #41fc43: hashing a large preallocated output
+		// file is CPU-bound and must not ignore a stop request (e.g. `q` /
+		// SIGINT) for the whole scan.
+		//
+		// Repeated scans are cheap: the result of a full scan is cached
+		// together with a (mtime, size) snapshot of every output file.
+		// A later scan whose snapshot still matches returns the cached
+		// result without reading or hashing anything, so a rescan while
+		// parked is O(stat) per file instead of a full SHA-1 pass over
+		// the whole output file. Any write to an output file -- by this
+		// process (write_piece invalidates the cache) or by anything
+		// else (mtime/size change) -- forces a full re-verification, so
+		// on-disk corruption between runs is still detected. The
+		// assumption is the standard one: a rewrite that preserves both
+		// mtime and size is indistinguishable from no write.
+		BitField scan_existing(const std::atomic<bool>* stop_requested = nullptr)
 		{
+			if (stop_requested != nullptr && stop_requested->load())
+			{
+				throw std::runtime_error("#88e5aa: resume scan stopped by request");
+			}
+
+			if (m_scan_cache_valid && m_scan_cache_result.has_value() && scan_snapshot_matches())
+			{
+				return *m_scan_cache_result;
+			}
+
 			BitField result(m_info.piece_count());
 
 			for (size_t index = 0; index < m_info.piece_count(); ++index)
 			{
+				if (stop_requested != nullptr && stop_requested->load())
+				{
+					throw std::runtime_error("#41fc43: resume scan stopped by request");
+				}
+
 				const uint64_t piece_size = m_info.piece_size(static_cast<uint64_t>(index));
 
 				if (piece_size == 0)
@@ -312,6 +350,12 @@ class FileWriter
 				}
 			}
 
+			// Snapshot after the scan: the files' state at this point
+			// is what `result` describes. A write during the scan
+			// leaves the snapshot stale, so the next scan re-hashes.
+			m_scan_cache_stats = take_scan_snapshot();
+			m_scan_cache_result = result;
+			m_scan_cache_valid = true;
 			return result;
 		}
 
@@ -322,6 +366,70 @@ class FileWriter
 			uint64_t offset = 0;
 			uint64_t length = 0;
 		};
+
+		// (mtime, size) of one output file, captured after a full
+		// scan. A later scan whose snapshot still matches may trust
+		// the cached result; any difference forces a re-verification.
+		struct EntryStat
+		{
+			std::filesystem::file_time_type mtime;
+			uintmax_t size = 0;
+			bool stat_ok = false;
+		};
+
+		// Captures the current (mtime, size) of every output file.
+		// A file that cannot be stat'ed records stat_ok = false, so
+		// the snapshot never matches a previous one that had it.
+		std::vector<EntryStat> take_scan_snapshot() const
+		{
+			std::vector<EntryStat> snapshot;
+			snapshot.reserve(m_entries.size());
+
+			for (const Entry& entry : m_entries)
+			{
+				EntryStat stat;
+				std::error_code ec;
+				const std::filesystem::file_time_type mtime = std::filesystem::last_write_time(entry.path, ec);
+
+				if (ec)
+				{
+					snapshot.push_back(stat);
+					continue;
+				}
+
+				ec.clear();
+				const uintmax_t size = std::filesystem::file_size(entry.path, ec);
+
+				if (ec)
+				{
+					snapshot.push_back(stat);
+					continue;
+				}
+
+				stat.mtime = mtime;
+				stat.size = size;
+				stat.stat_ok = true;
+				snapshot.push_back(stat);
+			}
+
+			return snapshot;
+		}
+
+		bool scan_snapshot_matches() const
+		{
+			const std::vector<EntryStat> current = take_scan_snapshot();
+
+			if (current.size() != m_scan_cache_stats.size())
+			{
+				return false;
+			}
+
+			return std::equal(current.begin(), current.end(), m_scan_cache_stats.begin(),
+			                  [](const EntryStat & a, const EntryStat & b)
+			{
+				return a.stat_ok == b.stat_ok && (!a.stat_ok || (a.mtime == b.mtime && a.size == b.size));
+			});
+		}
 
 		static void validate_component(const std::string& component)
 		{
@@ -378,6 +486,12 @@ class FileWriter
 		TorrentInfo m_info;
 		std::filesystem::path m_output_root;
 		std::vector<Entry> m_entries;
+		// Cache of the last full scan_existing() result, keyed by a
+		// (mtime, size) snapshot of the output files. Invalidated by
+		// write_piece(); see scan_existing().
+		bool m_scan_cache_valid = false;
+		std::vector<EntryStat> m_scan_cache_stats;
+		std::optional<BitField> m_scan_cache_result;
 };
 
 #endif // FILE_WRITER_HPP

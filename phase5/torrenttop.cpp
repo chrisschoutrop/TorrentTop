@@ -206,12 +206,15 @@ int main(int argc, char* argv[])
 				break;
 			}
 
-			const int64_t interval = controller.last_min_interval();
+			// min_interval <= 0 means the tracker gave no scheduling
+			// hint (or there is no tracker): park for a default
+			// interval instead of re-announcing in a tight loop.
+			const int64_t interval = controller.last_min_interval() > 0 ? controller.last_min_interval() : 1800;
 			const auto deadline = std::chrono::steady_clock::now() +
 			                      std::chrono::seconds(interval);
 
 			while (!reannounce_requested.load() && !g_stop_requested.load() &&
-			        (interval <= 0 || std::chrono::steady_clock::now() < deadline))
+			        std::chrono::steady_clock::now() < deadline)
 			{
 				std::this_thread::sleep_for(std::chrono::milliseconds(100));
 			}
@@ -227,6 +230,30 @@ int main(int argc, char* argv[])
 	// and joined.
 	TuiApp app(store, g_stop_requested, reannounce_requested);
 	app.set_signal_pipe(signal_pipe);
+
+	// FTXUI's input thread spins at 100% CPU when stdin is not a TTY
+	// (e.g. redirected from /dev/null or a pipe at EOF): select()
+	// reports the fd readable and read() returns 0 forever. Refuse
+	// to start the UI without a terminal instead.
+	if (!::isatty(STDIN_FILENO))
+	{
+		std::cerr << "torrenttop: #e5f6a8: stdin is not a terminal; the TUI requires an interactive terminal\n";
+		g_stop_requested.store(true);
+
+		if (worker.joinable())
+		{
+			worker.join();
+		}
+
+		(void)::pthread_kill(signal_waiter.native_handle(), SIGTERM);
+
+		if (signal_waiter.joinable())
+		{
+			signal_waiter.join();
+		}
+
+		return 1;
+	}
 
 	try
 	{

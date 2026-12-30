@@ -88,10 +88,16 @@ class DownloadSession
 		// that dropped out of `have` (e.g. damaged on disk between runs)
 		// have their assembler state reset: a previously verified piece
 		// is marked released, and add_block() would reject any re-fetch
-		// of it as Duplicate.
+		// of it as Duplicate. The scan honours config.stop_requested and
+		// throws #88e5aa / #41fc43 when it is set.
+		//
+		// FileWriter caches the last scan keyed by a (mtime, size)
+		// snapshot of the output files, so a rescan over unchanged
+		// files is O(stat) per file instead of a full SHA-1 pass; any
+		// write between runs forces a full re-verification.
 		BitField scan_existing()
 		{
-			m_have = m_writer.scan_existing();
+			m_have = m_writer.scan_existing(m_config.stop_requested);
 
 			for (size_t i = 0; i < m_info.piece_count(); ++i)
 			{

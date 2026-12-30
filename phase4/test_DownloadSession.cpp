@@ -469,11 +469,12 @@ class test_DownloadSession
 			mock_cfg.pieces = split_pieces(content, 32768);
 			mock_peer peer(mock_cfg);
 
-			std::atomic<bool> stop_requested{true};
+			std::atomic<bool> stop_requested{false};
 			DownloadConfig config = make_config();
 			config.stop_requested = &stop_requested;
 
 			DownloadSession session(info, dir.path, config);
+			stop_requested.store(true);
 			expect_stop_throw([&]
 			{
 				session.download_from_peer("127.0.0.1", peer.port());
@@ -499,11 +500,12 @@ class test_DownloadSession
 			second_cfg.pieces = split_pieces(content, 32768);
 			mock_peer second_peer(second_cfg);
 
-			std::atomic<bool> stop_requested{true};
+			std::atomic<bool> stop_requested{false};
 			DownloadConfig config = make_config();
 			config.stop_requested = &stop_requested;
 
 			DownloadSession session(info, dir.path, config);
+			stop_requested.store(true);
 			expect_stop_throw([&]
 			{
 				session.download_from_peers({{"127.0.0.1", first_peer.port()}, {"127.0.0.1", second_peer.port()}});

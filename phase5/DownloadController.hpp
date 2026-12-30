@@ -244,22 +244,21 @@ class DownloadController
 			{
 				if (m_config.max_peers > 1)
 				{
-					// Fresh session per run: the constructor re-scans
-					// the output directory, so a piece deleted between
-					// runs is re-fetched without an explicit re-scan.
+					// Reuse one session across runs: constructing a
+					// fresh MultiPeerSession re-hashes the entire
+					// preallocated output file, which is CPU-bound
+					// and ignores the stop flag. rescan() refreshes
+					// `have` instead, so a piece deleted between runs
+					// is re-fetched without a full re-construction.
 					// The peer list is capped at max_peers.
+					ensure_multi_session();
+					m_multi_session->rescan();
 					const std::vector<Peer> capped_peers(peers.begin(),
 					                                     peers.begin() + std::min(peers.size(), m_config.max_peers));
-					MultiPeerSession session(m_info, m_output_root, m_config.peer_config, m_config.strategy,
-					                         m_config.picker_seed, m_config.max_corrupt_attempts, 1, &m_stop_requested,
-					                         [this](const std::string & event)
-					{
-						m_store.append_activity(sanitize_for_logging(event));
-					});
-					session.download_from_peers(capped_peers);
-					complete = session.is_complete();
-					m_multi_pieces_verified = session.pieces_verified();
-					m_multi_bytes_verified = session.bytes_verified();
+					m_multi_session->download_from_peers(capped_peers);
+					complete = m_multi_session->is_complete();
+					m_multi_pieces_verified = m_multi_session->pieces_verified();
+					m_multi_bytes_verified = m_multi_session->bytes_verified();
 				}
 				else
 				{
@@ -403,6 +402,25 @@ class DownloadController
 			config.stop_requested = &m_stop_requested;
 
 			m_session = std::make_unique<DownloadSession>(m_info, m_output_root, config);
+		}
+
+		// Lazily creates the persistent multi-peer session. The
+		// constructor runs the initial resume scan; subsequent runs
+		// call rescan() instead of re-constructing.
+		void ensure_multi_session()
+		{
+			if (m_multi_session)
+			{
+				return;
+			}
+
+			m_multi_session = std::make_unique<MultiPeerSession>(m_info, m_output_root, m_config.peer_config,
+			                  m_config.strategy, m_config.picker_seed,
+			                  m_config.max_corrupt_attempts, 1, &m_stop_requested,
+			                  [this](const std::string & event)
+			{
+				m_store.append_activity(sanitize_for_logging(event));
+			});
 		}
 
 		// Syncs the progress fields of `state` from the session's `have`
@@ -585,6 +603,7 @@ class DownloadController
 		std::atomic<bool>& m_stop_requested;
 		std::unique_ptr<DhtClient> m_dht;
 		std::unique_ptr<DownloadSession> m_session;
+		std::unique_ptr<MultiPeerSession> m_multi_session;
 		std::atomic<bool> m_running{false};
 		bool m_completed = false;
 		int64_t m_last_min_interval = 0;

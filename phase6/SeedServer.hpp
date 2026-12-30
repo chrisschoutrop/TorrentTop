@@ -59,7 +59,7 @@ class SeedServer
 				throw std::invalid_argument("#6a5a0a: max_connections must be positive");
 			}
 
-			const BitField have = m_writer.scan_existing();
+			const BitField have = m_writer.scan_existing(m_config.stop_requested);
 
 			for (size_t i = 0; i < m_info.piece_count(); ++i)
 			{

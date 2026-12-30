@@ -126,6 +126,16 @@ class MultiPeerSession
 			return total;
 		}
 
+		// Re-scans the output directory and refreshes the shared
+		// `have` bitfield, resetting assembler/block state for pieces
+		// that no longer hash correctly. Must be called between
+		// download_from_peers() runs, with no worker threads running.
+		// Throws #88e5aa / #41fc43 when the stop flag is set.
+		void rescan()
+		{
+			m_state.rescan();
+		}
+
 		void stop()
 		{
 			m_state.stop_requested.store(true);

@@ -75,7 +75,7 @@ struct SharedDownloadState
 			throw std::invalid_argument("#6a4b02: max_outstanding_blocks must be positive");
 		}
 
-		have = writer.scan_existing();
+		have = writer.scan_existing(external_stop_requested_);
 
 		for (size_t i = 0; i < info.piece_count(); ++i)
 		{
@@ -84,6 +84,34 @@ struct SharedDownloadState
 				assembler.reset_piece(i);
 			}
 		}
+	}
+
+	// Re-scans the output directory and refreshes `have` from the
+	// pieces whose on-disk bytes hash to the expected SHA-1, mirroring
+	// DownloadSession::scan_existing(). Pieces that dropped out of
+	// `have` (e.g. damaged on disk between runs) have their assembler
+	// and block-level state reset so they can be re-fetched. The scan
+	// honours external_stop_requested and throws #88e5aa / #41fc43 when set.
+	// Must be called with no worker threads running.
+	//
+	// FileWriter caches the last scan keyed by a (mtime, size)
+	// snapshot of the output files, so a rescan over unchanged files
+	// is O(stat) per file instead of a full SHA-1 pass; any write
+	// between runs forces a full re-verification.
+	void rescan()
+	{
+		have = writer.scan_existing(external_stop_requested);
+
+		for (size_t i = 0; i < info.piece_count(); ++i)
+		{
+			if (!have.get_bit(i))
+			{
+				assembler.reset_piece(i);
+				piece_state.reset_piece(i);
+			}
+		}
+
+		picker.reset_in_flight();
 	}
 
 	bool is_complete() const
