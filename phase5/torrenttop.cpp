@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -22,8 +23,10 @@
 #include <unistd.h>
 
 #include "../phase2/HttpTransport.hpp"
+#include "../phase3/PeerConnection.hpp"
 #include "../phase3/TorrentInfo.hpp"
 #include "../phase4/PiecePicker.hpp"
+#include "../phase6/DhtClient.hpp"
 
 namespace fs = std::filesystem;
 
@@ -143,16 +146,41 @@ int main(int argc, char* argv[])
 	DownloadConfig config;
 	config.strategy = options.strategy;
 	config.picker_seed = options.seed;
+	config.max_peers = options.max_peers;
+	config.seed = options.seeding;
+	config.dht = options.dht;
+	config.peer_config.encryption = options.encryption;
 	config.peer_config.timeout = std::chrono::milliseconds(2000);
 	config.peer_config.overall_timeout = std::chrono::seconds(30);
+	// Advertise the listen port and refuse self-connects to our own
+	// addresses on it (PeerConnection::is_self_connect).
+	config.peer_config.listen_port = options.listen_port;
+	config.peer_config.local_ips = collect_local_ips();
 
 	HttpTransport::Config http_config;
 	http_config.connect_timeout = std::chrono::milliseconds(2000);
 	http_config.read_timeout = std::chrono::milliseconds(5000);
 	http_config.request_timeout = std::chrono::seconds(10);
 
+	// DHT bootstrap: the torrent's own "nodes" first, then the
+	// hardcoded public bootstrap nodes. Private torrents (BEP 27)
+	// and --no-dht get no client at all.
+	std::unique_ptr<DhtClient> dht;
+
+	if (options.dht && !info.is_private)
+	{
+		DhtConfig dht_config;
+		dht_config.transport = DhtTransport::Config(std::chrono::milliseconds(2000), 65536);
+		dht_config.bootstrap_nodes = info.dht_nodes;
+		dht_config.bootstrap_nodes.emplace_back("router.bittorrent.com", 6881);
+		dht_config.bootstrap_nodes.emplace_back("dht.transmissionbt.com", 6881);
+		dht_config.bootstrap_nodes.emplace_back("dht.aelitis.com", 6881);
+		dht_config.bootstrap_nodes.emplace_back("dht.libtorrent.org", 6881);
+		dht = std::make_unique<DhtClient>(std::move(dht_config));
+	}
+
 	DownloadController controller(info, fs::path(options.output_dir), config,
-	                              TrackerClient(HttpTransport(http_config)), store, g_stop_requested);
+	                              TrackerClient(HttpTransport(http_config)), store, g_stop_requested, std::move(dht));
 
 	// Worker loop: run_once() until stopped; between runs, wait for a
 	// re-announce request or the tracker's min_interval to elapse

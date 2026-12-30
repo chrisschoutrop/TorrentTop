@@ -42,6 +42,9 @@ BOOST_AUTO_TEST_CASE(test_positionals_only)
 	BOOST_CHECK_EQUAL(options.output_dir, "out");
 	BOOST_CHECK(options.strategy == PiecePicker::Strategy::RarestFirst);
 	BOOST_CHECK_EQUAL(options.seed, static_cast<uint64_t>(0));
+	BOOST_CHECK_EQUAL(options.listen_port, static_cast<uint16_t>(6881));
+	BOOST_CHECK_EQUAL(options.max_peers, static_cast<size_t>(4));
+	BOOST_CHECK(options.seeding);
 }
 
 BOOST_AUTO_TEST_CASE(test_unknown_option)
@@ -63,11 +66,31 @@ BOOST_AUTO_TEST_CASE(test_duplicate_seed)
 	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--seed", "1", "--seed", "2"}, options));
 }
 
+BOOST_AUTO_TEST_CASE(test_duplicate_listen_port)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--listen-port", "6881", "--listen-port", "6882"}, options));
+}
+
+BOOST_AUTO_TEST_CASE(test_duplicate_max_peers)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--max-peers", "2", "--max-peers", "3"}, options));
+}
+
+BOOST_AUTO_TEST_CASE(test_duplicate_no_seed)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--no-seed", "--no-seed"}, options));
+}
+
 BOOST_AUTO_TEST_CASE(test_missing_option_value)
 {
 	CliOptions options;
 	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--strategy"}, options));
 	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--seed"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--listen-port"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--max-peers"}, options));
 }
 
 BOOST_AUTO_TEST_CASE(test_invalid_strategy)
@@ -134,6 +157,113 @@ BOOST_AUTO_TEST_CASE(test_strategy_mappings)
 	CliOptions random;
 	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--strategy", "random"}, random));
 	BOOST_CHECK(random.strategy == PiecePicker::Strategy::Random);
+}
+
+BOOST_AUTO_TEST_CASE(test_listen_port_value)
+{
+	CliOptions options;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--listen-port", "6881"}, options));
+	BOOST_CHECK_EQUAL(options.listen_port, static_cast<uint16_t>(6881));
+
+	CliOptions boundary;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--listen-port", "65535"}, boundary));
+	BOOST_CHECK_EQUAL(boundary.listen_port, static_cast<uint16_t>(65535));
+}
+
+BOOST_AUTO_TEST_CASE(test_listen_port_rejected)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--listen-port", "0"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--listen-port", "65536"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--listen-port", "-1"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--listen-port", "abc"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--listen-port", "6881x"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--listen-port", "99999999999999999999999"}, options));
+}
+
+BOOST_AUTO_TEST_CASE(test_max_peers_value)
+{
+	CliOptions options;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--max-peers", "2"}, options));
+	BOOST_CHECK_EQUAL(options.max_peers, static_cast<size_t>(2));
+
+	CliOptions boundary;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--max-peers", "16"}, boundary));
+	BOOST_CHECK_EQUAL(boundary.max_peers, static_cast<size_t>(16));
+}
+
+BOOST_AUTO_TEST_CASE(test_max_peers_rejected)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--max-peers", "0"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--max-peers", "17"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--max-peers", "-1"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--max-peers", "abc"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--max-peers", "4x"}, options));
+}
+
+BOOST_AUTO_TEST_CASE(test_no_seed)
+{
+	CliOptions options;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--no-seed"}, options));
+	BOOST_CHECK(!options.seeding);
+}
+
+BOOST_AUTO_TEST_CASE(test_no_dht)
+{
+	CliOptions options;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--no-dht"}, options));
+	BOOST_CHECK(!options.dht);
+}
+
+BOOST_AUTO_TEST_CASE(test_dht_default_on)
+{
+	CliOptions options;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out"}, options));
+	BOOST_CHECK(options.dht);
+}
+
+BOOST_AUTO_TEST_CASE(test_duplicate_no_dht)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--no-dht", "--no-dht"}, options));
+}
+
+BOOST_AUTO_TEST_CASE(test_encryption_values)
+{
+	CliOptions options;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--encryption", "disabled"}, options));
+	BOOST_CHECK(options.encryption == EncryptionMode::Disabled);
+
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--encryption", "preferred"}, options));
+	BOOST_CHECK(options.encryption == EncryptionMode::Preferred);
+
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--encryption", "required"}, options));
+	BOOST_CHECK(options.encryption == EncryptionMode::Required);
+}
+
+BOOST_AUTO_TEST_CASE(test_encryption_default_preferred)
+{
+	CliOptions options;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out"}, options));
+	BOOST_CHECK(options.encryption == EncryptionMode::Preferred);
+}
+
+BOOST_AUTO_TEST_CASE(test_encryption_invalid_and_duplicate)
+{
+	CliOptions options;
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--encryption", "aes"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--encryption"}, options));
+	BOOST_CHECK(!parse_args({"torrenttop", "file.torrent", "out", "--encryption", "required", "--encryption", "disabled"}, options));
+}
+
+BOOST_AUTO_TEST_CASE(test_new_options_either_order)
+{
+	CliOptions options;
+	BOOST_CHECK(parse_args({"torrenttop", "file.torrent", "out", "--max-peers", "8", "--listen-port", "9000", "--no-seed"}, options));
+	BOOST_CHECK_EQUAL(options.max_peers, static_cast<size_t>(8));
+	BOOST_CHECK_EQUAL(options.listen_port, static_cast<uint16_t>(9000));
+	BOOST_CHECK(!options.seeding);
 }
 
 BOOST_AUTO_TEST_CASE(test_read_file_bytes_round_trip)
