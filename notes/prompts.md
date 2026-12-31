@@ -1003,3 +1003,8 @@ At the end: `bash check.sh` end-to-end. Report:
 - full gate result (note any live-network-only failure separately);
 - any behaviour intentionally left unchanged and why.
 </prompt>
+
+<prompt>
+Critically review everything in this project, especially items that have been touched in phase 6. Write your findings in a way that an AI agent can process the comments into a markdown file notes/202612302330_review.md.
+After you found something noteworthy, write that down already, don't keep the entire review in context.
+</prompt>
